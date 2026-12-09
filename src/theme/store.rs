@@ -1,0 +1,259 @@
+//! Reading and writing theme folders under `<vault>/.pecchi/themes/`.
+
+use crate::settings::ThemeMode;
+use crate::theme::Theme;
+use crate::vault::{LoadOutcome, load_json, save_json};
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+/// File name of the theme description inside each theme folder.
+const THEME_FILE: &str = "theme.json";
+
+/// One row of the theme picker.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ThemeEntry {
+    /// Folder name, used as the id in settings.
+    pub id: String,
+    /// Display name from `theme.json`.
+    pub name: String,
+}
+
+/// Access to the theme folders of one vault.
+#[derive(Clone, Debug)]
+pub struct ThemeStore {
+    dir: PathBuf,
+}
+
+impl ThemeStore {
+    /// A store over `themes_dir` (normally `Vault::themes_dir()`).
+    pub fn new(themes_dir: PathBuf) -> Self {
+        Self { dir: themes_dir }
+    }
+
+    /// The folder of theme `id`.
+    pub fn folder(&self, id: &str) -> PathBuf {
+        self.dir.join(id)
+    }
+
+    /// The `themes/` folder itself (for "Open themes folder").
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// Writes the built-in `dark` and `light` themes if their `theme.json` is
+    /// missing. Existing files are never overwritten, so user edits survive.
+    pub fn ensure_builtins(&self) -> io::Result<()> {
+        for (id, theme) in [("dark", Theme::dark()), ("light", Theme::light())] {
+            if !self.folder(id).join(THEME_FILE).exists() {
+                self.save(id, &theme)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// All themes with a readable `theme.json`, sorted by name.
+    /// Broken or empty folders are skipped.
+    pub fn list(&self) -> Vec<ThemeEntry> {
+        let Ok(read) = fs::read_dir(&self.dir) else { return Vec::new() };
+        let mut entries: Vec<ThemeEntry> = read
+            .flatten()
+            .filter(|e| e.path().is_dir())
+            .filter_map(|e| {
+                let id = e.file_name().to_string_lossy().into_owned();
+                match self.load(&id) {
+                    LoadOutcome::Loaded(theme) => Some(ThemeEntry { id, name: theme.name }),
+                    _ => None,
+                }
+            })
+            .collect();
+        entries.sort_by_key(|e| e.name.to_lowercase());
+        entries
+    }
+
+    /// Loads theme `id` (values clamped to safe ranges).
+    pub fn load(&self, id: &str) -> LoadOutcome<Theme> {
+        match load_json::<Theme>(&self.folder(id).join(THEME_FILE)) {
+            LoadOutcome::Loaded(t) => LoadOutcome::Loaded(t.clamped()),
+            other => other,
+        }
+    }
+
+    /// Saves theme `id`, creating its folder if needed.
+    pub fn save(&self, id: &str, theme: &Theme) -> io::Result<()> {
+        fs::create_dir_all(self.folder(id))?;
+        save_json(&self.folder(id).join(THEME_FILE), theme)
+    }
+
+    /// Loads the theme to use for `id`. If it is missing or broken, falls back
+    /// to the built-in theme for `mode`; the third value then explains why
+    /// (for a notice).
+    pub fn resolve(&self, id: &str, mode: ThemeMode) -> (String, Theme, Option<String>) {
+        let problem = match self.load(id) {
+            LoadOutcome::Loaded(theme) => return (id.to_string(), theme, None),
+            LoadOutcome::Missing(_) => format!("Theme \"{id}\" was not found"),
+            LoadOutcome::Broken { error, .. } => format!("Theme \"{id}\" could not be read ({error})"),
+        };
+        let (builtin_id, builtin) = match mode {
+            ThemeMode::Dark => ("dark", Theme::dark()),
+            ThemeMode::Light => ("light", Theme::light()),
+        };
+        // Prefer the user's (possibly edited) copy of the built-in.
+        let theme = match self.load(builtin_id) {
+            LoadOutcome::Loaded(t) => t,
+            _ => builtin,
+        };
+        (builtin_id.to_string(), theme, Some(format!("{problem}; using \"{builtin_id}\" instead.")))
+    }
+
+    /// Turns a display name into a folder-safe id that is not taken yet:
+    /// lower-case letters and digits, other characters become `-`;
+    /// `-2`, `-3`, … are appended on clashes. An empty result becomes `theme`.
+    pub fn unique_id(&self, name: &str) -> String {
+        let mut slug = String::new();
+        for c in name.trim().to_lowercase().chars() {
+            if c.is_ascii_alphanumeric() {
+                slug.push(c);
+            } else if !slug.ends_with('-') && !slug.is_empty() {
+                slug.push('-');
+            }
+        }
+        let slug = slug.trim_end_matches('-');
+        let base = if slug.is_empty() { "theme" } else { slug };
+        let mut id = base.to_string();
+        let mut n = 2;
+        while self.folder(&id).exists() {
+            id = format!("{base}-{n}");
+            n += 1;
+        }
+        id
+    }
+
+    /// Copies `src` into theme `id`'s folder as `<stem>.<ext>` (extension
+    /// lower-cased) and returns that file name, for storing in `theme.json`.
+    pub fn import_file(&self, id: &str, src: &Path, stem: &str) -> io::Result<String> {
+        let ext = src
+            .extension()
+            .map(|e| e.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        let name = if ext.is_empty() { stem.to_string() } else { format!("{stem}.{ext}") };
+        fs::create_dir_all(self.folder(id))?;
+        fs::copy(src, self.folder(id).join(&name))?;
+        Ok(name)
+    }
+
+    /// Copies every file of theme `from` into a new folder `to`
+    /// (for "Duplicate" and "Save as new theme").
+    pub fn copy_theme(&self, from: &str, to: &str) -> io::Result<()> {
+        fs::create_dir_all(self.folder(to))?;
+        for entry in fs::read_dir(self.folder(from))?.flatten() {
+            if entry.path().is_file() {
+                fs::copy(entry.path(), self.folder(to).join(entry.file_name()))?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::ThemeMode;
+    use crate::theme::Theme;
+    use std::fs;
+
+    fn store() -> (tempfile::TempDir, ThemeStore) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ThemeStore::new(dir.path().to_path_buf());
+        (dir, store)
+    }
+
+    #[test]
+    fn ensure_builtins_writes_once() {
+        let (_d, s) = store();
+        s.ensure_builtins().unwrap();
+        let edited = Theme { name: "My dark".into(), ..Theme::dark() };
+        s.save("dark", &edited).unwrap();
+        s.ensure_builtins().unwrap();
+        assert_eq!(s.load("dark").into_value().name, "My dark");
+        assert!(s.folder("light").join("theme.json").is_file());
+    }
+
+    #[test]
+    fn ensure_builtins_recreates_deleted() {
+        let (_d, s) = store();
+        s.ensure_builtins().unwrap();
+        fs::remove_dir_all(s.folder("light")).unwrap();
+        s.ensure_builtins().unwrap();
+        assert!(s.folder("light").join("theme.json").is_file());
+    }
+
+    #[test]
+    fn list_skips_broken_and_sorts() {
+        let (_d, s) = store();
+        s.save("zed", &Theme { name: "Zed".into(), ..Theme::dark() }).unwrap();
+        s.save("alpha", &Theme { name: "Alpha".into(), ..Theme::dark() }).unwrap();
+        fs::create_dir_all(s.folder("broken")).unwrap();
+        fs::write(s.folder("broken").join("theme.json"), "{oops").unwrap();
+        fs::create_dir_all(s.folder("empty")).unwrap();
+        let names: Vec<String> = s.list().into_iter().map(|e| e.name).collect();
+        assert_eq!(names, ["Alpha", "Zed"]);
+    }
+
+    #[test]
+    fn resolve_missing_theme_falls_back_to_builtin() {
+        let (_d, s) = store();
+        s.ensure_builtins().unwrap();
+        let (id, theme, problem) = s.resolve("deleted-one", ThemeMode::Light);
+        assert_eq!(id, "light");
+        assert_eq!(theme.name, Theme::light().name);
+        assert!(problem.is_some());
+
+        let (id, _, problem) = s.resolve("dark", ThemeMode::Dark);
+        assert_eq!(id, "dark");
+        assert!(problem.is_none());
+    }
+
+    #[test]
+    fn resolve_broken_theme_falls_back_to_builtin() {
+        let (_d, s) = store();
+        s.ensure_builtins().unwrap();
+        fs::create_dir_all(s.folder("bad")).unwrap();
+        fs::write(s.folder("bad").join("theme.json"), "{oops").unwrap();
+        let (id, _, problem) = s.resolve("bad", ThemeMode::Dark);
+        assert_eq!(id, "dark");
+        assert!(problem.is_some());
+    }
+
+    #[test]
+    fn theme_id_slug_and_unique() {
+        let (_d, s) = store();
+        assert_eq!(s.unique_id("My/Theme: v2?"), "my-theme-v2");
+        s.save("my-theme-v2", &Theme::dark()).unwrap();
+        assert_eq!(s.unique_id("My/Theme: v2?"), "my-theme-v2-2");
+        assert_eq!(s.unique_id("  ??? "), "theme");
+    }
+
+    #[test]
+    fn import_file_copies_with_stem() {
+        let (d, s) = store();
+        s.save("mine", &Theme::dark()).unwrap();
+        let src = d.path().join("x.PNG");
+        fs::write(&src, b"png-bytes").unwrap();
+        let name = s.import_file("mine", &src, "background").unwrap();
+        assert_eq!(name, "background.png");
+        assert_eq!(fs::read(s.folder("mine").join("background.png")).unwrap(), b"png-bytes");
+    }
+
+    #[test]
+    fn copy_theme_copies_folder() {
+        let (d, s) = store();
+        s.save("mine", &Theme::dark()).unwrap();
+        let src = d.path().join("b.jpg");
+        fs::write(&src, b"jpg").unwrap();
+        s.import_file("mine", &src, "background").unwrap();
+        s.copy_theme("mine", "copy").unwrap();
+        assert!(s.folder("copy").join("background.jpg").is_file());
+        assert!(s.folder("copy").join("theme.json").is_file());
+    }
+}

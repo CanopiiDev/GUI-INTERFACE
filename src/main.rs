@@ -12,6 +12,7 @@ mod debounce;
 mod notices;
 mod profile;
 mod settings;
+mod theme;
 mod vault;
 
 fn main() -> eframe::Result {
