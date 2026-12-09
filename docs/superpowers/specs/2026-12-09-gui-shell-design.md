@@ -1,4 +1,4 @@
-# GUI Shell — Design
+# Pecchi — GUI Shell Design
 
 Date: 2026-12-09
 Status: draft, awaiting approval
@@ -7,7 +7,7 @@ Mockup: "A + B · Sidebar dashboard over wallpaper" on the private design canvas
 
 ## 1. Intent and the why
 
-GUI-INTERFACE is a personal, open-source desktop app that replaces a set of
+**Pecchi** (repo: GUI-INTERFACE) is a personal, open-source desktop app that replaces a set of
 tools with one fast Rust program: an own "drive" (documents, spreadsheets,
 Obsidian-style linked notes with a graph), a Fandom-like character wiki, an
 image library fed by Minecraft screenshots (Lunar Client etc.), a Minecraft
@@ -119,6 +119,8 @@ B's full-window background with semi-transparent panels.
 ## 5. Decisions on the how
 
 ### Made by the owner
+- App name **Pecchi**: window title, sidebar name, crate/binary name `pecchi`,
+  vault settings folder `.pecchi/`, OS config folder `pecchi`.
 - Rust; egui; layout A + B; local-only (no cloud); file-based vault, no SQL;
   local profile instead of an online account; comments in the code.
 
@@ -143,11 +145,11 @@ B's full-window background with semi-transparent panels.
 - **Where things live**:
   - App-level config (which vault was last opened, window size/position) in
     the OS config dir via the `directories` crate, e.g.
-    `%APPDATA%\gui-interface\app.json`.
+    `%APPDATA%\pecchi\app.json`.
   - Inside the vault, a hidden settings folder like Obsidian's `.obsidian`:
     ```
     <vault>/
-      .gui-interface/
+      .pecchi/
         settings.json      # active light theme id, active dark theme id, current mode
         profile.json       # name, bio, avatar file name
         avatar.png
@@ -208,16 +210,12 @@ B's full-window background with semi-transparent panels.
   2. **Transparent window**: eframe can create a transparent window, letting
      the live desktop wallpaper — including Wallpaper Engine "scene"
      wallpapers — show through behind the semi-transparent panels, at no
-     extra cost. Needs a check that transparency works with the wgpu backend
+     extra cost. Needs a check that transparency works with the glow backend
      on Windows. Claude's current favourite.
   For v1, the theme supports solid color or image only; the background code
   should be one module so either option can be added without touching pages.
 - **License** for the open-source release: owner to choose (MIT or
   MIT/Apache-2.0 are common for Rust).
-- **App name**: the mockups use "[App name]"; the repo is "GUI-INTERFACE".
-  The name is baked into on-disk folders (`.<app-name>/` in the vault, the OS
-  config folder), so it must be settled before the first build. The paths in
-  §5 use `gui-interface` as a stand-in.
 
 ## 7. Left to the builder
 
