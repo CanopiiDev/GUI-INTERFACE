@@ -133,16 +133,35 @@ pub fn default_pages() -> Vec<Box<dyn Page>> {
     use placeholder::PlaceholderPage as P;
     vec![
         Box::new(home::HomePage::default()),
-        Box::new(P::new(PageId::Drive, "Drive", icon::FILE_TEXT)
-            .with_card(0, "Recent files", "Nothing here yet. Your documents, spreadsheets and linked notes will show up here.")),
-        Box::new(P::new(PageId::Characters, "Characters", icon::USER)
-            .with_card(1, "Characters", "No characters yet. Your own wiki of characters is coming soon.")),
-        Box::new(P::new(PageId::Images, "Images", icon::IMAGE)
-            .with_card(3, "New screenshots", "No screenshots yet. Minecraft screenshots (Lunar Client and others) will appear here.")),
-        Box::new(P::new(PageId::Skins, "Skins", icon::CUBE)
-            .with_card(4, "Skin library", "No skins yet. The skin editor and 3D library are coming soon.")),
-        Box::new(P::new(PageId::Send, "Send", icon::PAPER_PLANE_TILT)
-            .with_card(2, "PCs on this network", "Sending files between your PCs is coming soon.")),
+        Box::new(P::new(PageId::Drive, "Drive", icon::FILE_TEXT).with_card(
+            0,
+            "Recent files",
+            "Nothing here yet. Your documents, spreadsheets and linked notes will show up here.",
+        )),
+        Box::new(
+            P::new(PageId::Characters, "Characters", icon::USER).with_card(
+                1,
+                "Characters",
+                "No characters yet. Your own wiki of characters is coming soon.",
+            ),
+        ),
+        Box::new(P::new(PageId::Images, "Images", icon::IMAGE).with_card(
+            3,
+            "New screenshots",
+            "No screenshots yet. Minecraft screenshots (Lunar Client and others) will appear here.",
+        )),
+        Box::new(P::new(PageId::Skins, "Skins", icon::CUBE).with_card(
+            4,
+            "Skin library",
+            "No skins yet. The skin editor and 3D library are coming soon.",
+        )),
+        Box::new(
+            P::new(PageId::Send, "Send", icon::PAPER_PLANE_TILT).with_card(
+                2,
+                "PCs on this network",
+                "Sending files between your PCs is coming soon.",
+            ),
+        ),
         Box::new(settings::SettingsPage::default()),
         Box::new(profile::ProfilePage),
     ]
@@ -163,17 +182,40 @@ mod tests {
 
     #[test]
     fn sidebar_pages_in_order() {
-        let ids: Vec<PageId> = default_pages().iter().filter(|p| p.in_sidebar()).map(|p| p.id()).collect();
+        let ids: Vec<PageId> = default_pages()
+            .iter()
+            .filter(|p| p.in_sidebar())
+            .map(|p| p.id())
+            .collect();
         assert_eq!(
             ids,
-            [PageId::Home, PageId::Drive, PageId::Characters, PageId::Images, PageId::Skins, PageId::Send]
+            [
+                PageId::Home,
+                PageId::Drive,
+                PageId::Characters,
+                PageId::Images,
+                PageId::Skins,
+                PageId::Send
+            ]
         );
     }
 
     #[test]
     fn home_cards_in_mockup_order() {
         let pages = default_pages();
-        let ids: Vec<PageId> = home_card_order(&pages).into_iter().map(|i| pages[i].id()).collect();
-        assert_eq!(ids, [PageId::Drive, PageId::Characters, PageId::Send, PageId::Images, PageId::Skins]);
+        let ids: Vec<PageId> = home_card_order(&pages)
+            .into_iter()
+            .map(|i| pages[i].id())
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                PageId::Drive,
+                PageId::Characters,
+                PageId::Send,
+                PageId::Images,
+                PageId::Skins
+            ]
+        );
     }
 }

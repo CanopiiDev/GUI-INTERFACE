@@ -32,14 +32,28 @@ pub fn card_frame(theme: &Theme) -> egui::Frame {
 /// at some icon code points.) Colours are left to the widget.
 pub fn icon_text(icon: &str, text: &str, size: f32) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
-    let format = |font_id| egui::TextFormat { font_id, valign: egui::Align::Center, ..Default::default() };
+    let format = |font_id| egui::TextFormat {
+        font_id,
+        valign: egui::Align::Center,
+        ..Default::default()
+    };
     job.append(icon, 0.0, format(icon_font(size)));
-    job.append(&format!("  {text}"), 0.0, format(FontId::proportional(size)));
+    job.append(
+        &format!("  {text}"),
+        0.0,
+        format(FontId::proportional(size)),
+    );
     job
 }
 
 /// One row in the sidebar: icon + label, highlighted when `selected`.
-pub fn nav_item(ui: &mut egui::Ui, theme: &Theme, icon: &str, label: &str, selected: bool) -> Response {
+pub fn nav_item(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    icon: &str,
+    label: &str,
+    selected: bool,
+) -> Response {
     let size = Vec2::new(ui.available_width(), 40.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     // Tell screen readers what this is.
@@ -55,11 +69,31 @@ pub fn nav_item(ui: &mut egui::Ui, theme: &Theme, icon: &str, label: &str, selec
         };
         let painter = ui.painter();
         painter.rect_filled(rect, radius(theme), bg);
-        let color = if selected { theme.text.0 } else { theme.text_muted.0 };
+        let color = if selected {
+            theme.text.0
+        } else {
+            theme.text_muted.0
+        };
         let left = rect.left_center();
-        painter.text(left + egui::vec2(12.0, 0.0), Align2::LEFT_CENTER, icon, icon_font(18.0), color);
-        let font = if selected { semibold(theme.font_size) } else { FontId::proportional(theme.font_size) };
-        painter.text(left + egui::vec2(40.0, 0.0), Align2::LEFT_CENTER, label, font, color);
+        painter.text(
+            left + egui::vec2(12.0, 0.0),
+            Align2::LEFT_CENTER,
+            icon,
+            icon_font(18.0),
+            color,
+        );
+        let font = if selected {
+            semibold(theme.font_size)
+        } else {
+            FontId::proportional(theme.font_size)
+        };
+        painter.text(
+            left + egui::vec2(40.0, 0.0),
+            Align2::LEFT_CENTER,
+            label,
+            font,
+            color,
+        );
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -67,16 +101,33 @@ pub fn nav_item(ui: &mut egui::Ui, theme: &Theme, icon: &str, label: &str, selec
 /// A round avatar placeholder showing the first letter of `name`.
 pub fn initial_avatar(ui: &mut egui::Ui, theme: &Theme, name: &str, diameter: f32) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(diameter), Sense::hover());
-    let letter = name.trim().chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "?".into());
+    let letter = name
+        .trim()
+        .chars()
+        .next()
+        .map(|c| c.to_uppercase().to_string())
+        .unwrap_or_else(|| "?".into());
     let painter = ui.painter();
     painter.circle_filled(rect.center(), diameter / 2.0, tint(theme.text.0, 0.25));
-    painter.text(rect.center(), Align2::CENTER_CENTER, letter, semibold(diameter * 0.45), theme.text.0);
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        letter,
+        semibold(diameter * 0.45),
+        theme.text.0,
+    );
     response
 }
 
 /// The user's avatar as a circle: the picture if there is one, otherwise
 /// the first letter of `name`.
-pub fn avatar(ui: &mut egui::Ui, theme: &Theme, picture: Option<&egui::TextureHandle>, name: &str, diameter: f32) -> Response {
+pub fn avatar(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    picture: Option<&egui::TextureHandle>,
+    name: &str,
+    diameter: f32,
+) -> Response {
     let Some(tex) = picture else {
         return initial_avatar(ui, theme, name, diameter);
     };
@@ -103,10 +154,19 @@ mod tests {
     #[test]
     fn icon_text_uses_icon_font_for_the_icon_only() {
         let job = icon_text(egui_phosphor::regular::FOLDER_OPEN, "Open folder", 14.0);
-        assert_eq!(job.text, format!("{}  Open folder", egui_phosphor::regular::FOLDER_OPEN));
+        assert_eq!(
+            job.text,
+            format!("{}  Open folder", egui_phosphor::regular::FOLDER_OPEN)
+        );
         assert_eq!(job.sections.len(), 2);
-        assert_eq!(job.sections[0].format.font_id.family, FontFamily::Name(ICONS.into()));
-        assert_eq!(job.sections[1].format.font_id.family, FontFamily::Proportional);
+        assert_eq!(
+            job.sections[0].format.font_id.family,
+            FontFamily::Name(ICONS.into())
+        );
+        assert_eq!(
+            job.sections[1].format.font_id.family,
+            FontFamily::Proportional
+        );
         assert_eq!(job.sections[1].format.font_id.size, 14.0);
     }
 }

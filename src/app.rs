@@ -60,13 +60,19 @@ impl PecchiApp {
             }
             None => AppConfig::default(),
         };
-        let workspace = config.vault_to_open().and_then(|p| match Workspace::open(p, &mut notices) {
-            Ok(ws) => Some(ws),
-            Err(e) => {
-                notices.push(NoticeKind::Error, format!("Couldn't open vault {}: {e}", p.display()));
-                None
-            }
-        });
+        let workspace =
+            config
+                .vault_to_open()
+                .and_then(|p| match Workspace::open(p, &mut notices) {
+                    Ok(ws) => Some(ws),
+                    Err(e) => {
+                        notices.push(
+                            NoticeKind::Error,
+                            format!("Couldn't open vault {}: {e}", p.display()),
+                        );
+                        None
+                    }
+                });
         apply::apply(&cc.egui_ctx, &Theme::dark());
         Self {
             config_dir,
@@ -87,7 +93,9 @@ impl PecchiApp {
     /// The theme to draw with: the vault's, or the built-in dark one on the
     /// first-run screen.
     fn theme(&self) -> Theme {
-        self.workspace.as_ref().map_or_else(Theme::dark, |ws| ws.theme.clone())
+        self.workspace
+            .as_ref()
+            .map_or_else(Theme::dark, |ws| ws.theme.clone())
     }
 
     /// Applies theme, font, background and avatar when they changed.
@@ -115,7 +123,12 @@ impl PecchiApp {
     /// Reloads the avatar texture when the file or its contents changed.
     fn sync_avatar(&mut self, ctx: &egui::Context, path: Option<&Path>) {
         // The modified time catches a new picture saved under the same name.
-        let key = path.map(|p| (p.to_path_buf(), std::fs::metadata(p).and_then(|m| m.modified()).ok()));
+        let key = path.map(|p| {
+            (
+                p.to_path_buf(),
+                std::fs::metadata(p).and_then(|m| m.modified()).ok(),
+            )
+        });
         if key == self.avatar_key {
             return;
         }
@@ -148,12 +161,16 @@ impl PecchiApp {
     /// Saves the app config (last vault, window size) to the OS config folder.
     fn save_app_config(&mut self) {
         let Some(dir) = &self.config_dir else { return };
-        self.config.last_vault = self.workspace.as_ref().map(|ws| ws.vault.root().to_path_buf());
+        self.config.last_vault = self
+            .workspace
+            .as_ref()
+            .map(|ws| ws.vault.root().to_path_buf());
         if self.window_size.is_some() {
             self.config.window_size = self.window_size;
         }
         if let Err(e) = self.config.save_to(dir) {
-            self.notices.push(NoticeKind::Error, format!("Couldn't save app config: {e}"));
+            self.notices
+                .push(NoticeKind::Error, format!("Couldn't save app config: {e}"));
         }
     }
 
@@ -174,15 +191,25 @@ impl PecchiApp {
                         NoticeKind::Error => ui.visuals().error_fg_color,
                         NoticeKind::Info => theme.text.0,
                     };
-                    widgets::card_frame(&theme).fill(widgets::tint(theme.panel.0, 0.96)).show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.add(egui::Label::new(egui::RichText::new(&notice.text).color(color)).wrap());
-                            let close = ui.button(egui::RichText::new(egui_phosphor::regular::X).font(apply::icon_font(14.0)));
-                            if close.on_hover_text("Dismiss").clicked() {
-                                dismissed = Some(i);
-                            }
+                    widgets::card_frame(&theme)
+                        .fill(widgets::tint(theme.panel.0, 0.96))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(&notice.text).color(color),
+                                    )
+                                    .wrap(),
+                                );
+                                let close = ui.button(
+                                    egui::RichText::new(egui_phosphor::regular::X)
+                                        .font(apply::icon_font(14.0)),
+                                );
+                                if close.on_hover_text("Dismiss").clicked() {
+                                    dismissed = Some(i);
+                                }
+                            });
                         });
-                    });
                 }
             });
         if let Some(i) = dismissed {
@@ -199,11 +226,17 @@ impl eframe::App for PecchiApp {
         let ctx = ui.ctx().clone();
         self.notices.retain_fresh(Instant::now());
         self.sync_look(&ctx);
-        self.window_size = ctx.input(|i| i.viewport().inner_rect).map(|r| [r.width(), r.height()]);
+        self.window_size = ctx
+            .input(|i| i.viewport().inner_rect)
+            .map(|r| [r.width(), r.height()]);
 
         // 1. Background (colour, then image) behind everything.
         let theme = self.theme();
-        self.background.paint(&ctx.layer_painter(egui::LayerId::background()), ctx.content_rect(), theme.background.0);
+        self.background.paint(
+            &ctx.layer_painter(egui::LayerId::background()),
+            ctx.content_rect(),
+            theme.background.0,
+        );
 
         let Some(ws) = &mut self.workspace else {
             // No vault yet: the first-run screen.
@@ -223,11 +256,20 @@ impl eframe::App for PecchiApp {
         let mut changed = Dirty::default();
         let mut actions = Vec::new();
         let sidebar_frame = egui::Frame::new()
-            .fill(widgets::tint(ws.theme.panel.0, (ws.theme.panel_opacity + 0.08).min(1.0)))
+            .fill(widgets::tint(
+                ws.theme.panel.0,
+                (ws.theme.panel_opacity + 0.08).min(1.0),
+            ))
             .stroke(egui::Stroke::new(1.0, ws.theme.border.0))
             .inner_margin(12.0);
         {
-            let (pages, current, mut cx) = ws.parts(&mut self.notices, &mut navigate, &mut changed, &mut actions, self.avatar.as_ref());
+            let (pages, current, mut cx) = ws.parts(
+                &mut self.notices,
+                &mut navigate,
+                &mut changed,
+                &mut actions,
+                self.avatar.as_ref(),
+            );
             egui::Panel::left("sidebar")
                 .exact_size(SIDEBAR_WIDTH)
                 .resizable(false)
@@ -239,21 +281,33 @@ impl eframe::App for PecchiApp {
         //    background shows around the cards.
         let margin = ws.theme.spacing * 3.0;
         {
-            let (pages, current, mut cx) = ws.parts(&mut self.notices, &mut navigate, &mut changed, &mut actions, self.avatar.as_ref());
-            egui::CentralPanel::default().frame(egui::Frame::NONE.inner_margin(margin)).show(ui, |ui| {
-                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                    if current == PageId::Home {
-                        // Home first draws its welcome bar, then every
-                        // other page's dashboard card.
-                        let (home_page, others) = pages.split_first_mut().expect("Home page");
-                        home_page.ui(ui, &mut cx);
-                        ui.add_space(cx.theme.spacing * 2.0);
-                        home::cards(ui, &mut cx, others);
-                    } else if let Some(page) = pages.iter_mut().find(|p| p.id() == current) {
-                        page.ui(ui, &mut cx);
-                    }
+            let (pages, current, mut cx) = ws.parts(
+                &mut self.notices,
+                &mut navigate,
+                &mut changed,
+                &mut actions,
+                self.avatar.as_ref(),
+            );
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE.inner_margin(margin))
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .auto_shrink(false)
+                        .show(ui, |ui| {
+                            if current == PageId::Home {
+                                // Home first draws its welcome bar, then every
+                                // other page's dashboard card.
+                                let (home_page, others) =
+                                    pages.split_first_mut().expect("Home page");
+                                home_page.ui(ui, &mut cx);
+                                ui.add_space(cx.theme.spacing * 2.0);
+                                home::cards(ui, &mut cx, others);
+                            } else if let Some(page) = pages.iter_mut().find(|p| p.id() == current)
+                            {
+                                page.ui(ui, &mut cx);
+                            }
+                        });
                 });
-            });
         }
 
         // 4. React to what happened this frame.

@@ -4,6 +4,7 @@
 //! Every edit changes `cx.theme` directly, so the window updates while you
 //! drag a slider; the app saves the theme ~0.5 s after the last change.
 
+use crate::notices::NoticeKind;
 use crate::os::open_in_file_manager;
 use crate::pages::{Action, AppContext, Page, PageId};
 use crate::settings::ThemeMode;
@@ -11,7 +12,6 @@ use crate::shell::widgets::{card_frame, icon_text};
 use crate::theme::HexColor;
 use crate::theme::apply::semibold;
 use crate::theme::store::ThemeEntry;
-use crate::notices::NoticeKind;
 use eframe::egui::{self, RichText, color_picker::Alpha};
 use egui_phosphor::regular as icon;
 
@@ -44,16 +44,30 @@ impl Page for SettingsPage {
         ui.label(RichText::new("Settings & themes").font(heading));
         ui.add_space(cx.theme.spacing);
 
-        section(ui, cx, "Which theme to use", |ui, cx| theme_choice(ui, cx, &themes));
+        section(ui, cx, "Which theme to use", |ui, cx| {
+            theme_choice(ui, cx, &themes)
+        });
         let title = format!("Edit \"{}\"", cx.theme.name);
         section(ui, cx, &title, theme_editor);
-        let refresh = section(ui, cx, "Theme files", |ui, cx| theme_files(ui, cx, &mut self.new_name));
+        let refresh = section(ui, cx, "Theme files", |ui, cx| {
+            theme_files(ui, cx, &mut self.new_name)
+        });
         if refresh {
             self.themes = None; // a theme was added: re-read the list
         }
         section(ui, cx, "Vault", |ui, cx| {
-            ui.label(format!("Your files are kept in {}", cx.vault.root().display()));
-            if ui.button(icon_text(icon::FOLDER_OPEN, "Open vault folder", cx.theme.font_size)).clicked() {
+            ui.label(format!(
+                "Your files are kept in {}",
+                cx.vault.root().display()
+            ));
+            if ui
+                .button(icon_text(
+                    icon::FOLDER_OPEN,
+                    "Open vault folder",
+                    cx.theme.font_size,
+                ))
+                .clicked()
+            {
                 open_folder(cx, cx.vault.root().to_path_buf());
             }
             false
@@ -62,7 +76,12 @@ impl Page for SettingsPage {
 }
 
 /// A titled card. Returns what `body` returns.
-fn section(ui: &mut egui::Ui, cx: &mut AppContext, title: &str, body: impl FnOnce(&mut egui::Ui, &mut AppContext) -> bool) -> bool {
+fn section(
+    ui: &mut egui::Ui,
+    cx: &mut AppContext,
+    title: &str,
+    body: impl FnOnce(&mut egui::Ui, &mut AppContext) -> bool,
+) -> bool {
     let theme = cx.theme.clone();
     let result = card_frame(&theme)
         .show(ui, |ui| {
@@ -81,94 +100,117 @@ fn section(ui: &mut egui::Ui, cx: &mut AppContext, title: &str, body: impl FnOnc
 
 /// Pickers for the dark-mode and light-mode theme, plus the current mode.
 fn theme_choice(ui: &mut egui::Ui, cx: &mut AppContext, themes: &[ThemeEntry]) -> bool {
-    egui::Grid::new("theme-choice").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
-        ui.label("Mode");
-        ui.horizontal(|ui| {
-            for (mode, label) in [(ThemeMode::Dark, "Dark"), (ThemeMode::Light, "Light")] {
-                if ui.selectable_label(cx.settings.mode == mode, label).clicked() && cx.settings.mode != mode {
-                    cx.settings.mode = mode;
-                    cx.dirty.settings = true;
+    egui::Grid::new("theme-choice")
+        .num_columns(2)
+        .spacing([16.0, 8.0])
+        .show(ui, |ui| {
+            ui.label("Mode");
+            ui.horizontal(|ui| {
+                for (mode, label) in [(ThemeMode::Dark, "Dark"), (ThemeMode::Light, "Light")] {
+                    if ui
+                        .selectable_label(cx.settings.mode == mode, label)
+                        .clicked()
+                        && cx.settings.mode != mode
+                    {
+                        cx.settings.mode = mode;
+                        cx.dirty.settings = true;
+                    }
                 }
+            });
+            ui.end_row();
+
+            ui.label("Theme in dark mode");
+            if theme_combo(ui, "dark-theme", &mut cx.settings.dark_theme, themes) {
+                cx.dirty.settings = true;
             }
+            ui.end_row();
+
+            ui.label("Theme in light mode");
+            if theme_combo(ui, "light-theme", &mut cx.settings.light_theme, themes) {
+                cx.dirty.settings = true;
+            }
+            ui.end_row();
         });
-        ui.end_row();
-
-        ui.label("Theme in dark mode");
-        if theme_combo(ui, "dark-theme", &mut cx.settings.dark_theme, themes) {
-            cx.dirty.settings = true;
-        }
-        ui.end_row();
-
-        ui.label("Theme in light mode");
-        if theme_combo(ui, "light-theme", &mut cx.settings.light_theme, themes) {
-            cx.dirty.settings = true;
-        }
-        ui.end_row();
-    });
     false
 }
 
 /// A drop-down of all themes. Returns `true` when the choice changed.
 fn theme_combo(ui: &mut egui::Ui, id: &str, selected: &mut String, themes: &[ThemeEntry]) -> bool {
-    let shown = themes.iter().find(|t| &t.id == selected).map_or(selected.as_str(), |t| t.name.as_str()).to_string();
+    let shown = themes
+        .iter()
+        .find(|t| &t.id == selected)
+        .map_or(selected.as_str(), |t| t.name.as_str())
+        .to_string();
     let mut changed = false;
-    egui::ComboBox::from_id_salt(id).selected_text(shown).width(220.0).show_ui(ui, |ui| {
-        for t in themes {
-            if ui.selectable_label(*selected == t.id, &t.name).clicked() && *selected != t.id {
-                *selected = t.id.clone();
-                changed = true;
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(shown)
+        .width(220.0)
+        .show_ui(ui, |ui| {
+            for t in themes {
+                if ui.selectable_label(*selected == t.id, &t.name).clicked() && *selected != t.id {
+                    *selected = t.id.clone();
+                    changed = true;
+                }
             }
-        }
-    });
+        });
     changed
 }
 
 /// Live editor for every value of the active theme.
 fn theme_editor(ui: &mut egui::Ui, cx: &mut AppContext) -> bool {
     let mut changed = false;
-    egui::Grid::new("theme-editor").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
-        ui.label("Name");
-        changed |= ui.text_edit_singleline(&mut cx.theme.name).changed();
-        ui.end_row();
-
-        ui.label("Dark theme");
-        changed |= ui
-            .checkbox(&mut cx.theme.is_dark, "Use dark base style")
-            .on_hover_text("Affects how egui shades built-in controls")
-            .changed();
-        ui.end_row();
-
-        let t = &mut *cx.theme;
-        for (label, color, alpha) in [
-            ("Background", &mut t.background, Alpha::Opaque),
-            ("Panels", &mut t.panel, Alpha::Opaque),
-            ("Text", &mut t.text, Alpha::Opaque),
-            ("Muted text", &mut t.text_muted, Alpha::Opaque),
-            ("Accent", &mut t.accent, Alpha::Opaque),
-            ("Text on accent", &mut t.accent_text, Alpha::Opaque),
-            ("Borders", &mut t.border, Alpha::OnlyBlend),
-        ] {
-            ui.label(label);
-            changed |= color_row(ui, color, alpha);
+    egui::Grid::new("theme-editor")
+        .num_columns(2)
+        .spacing([16.0, 8.0])
+        .show(ui, |ui| {
+            ui.label("Name");
+            changed |= ui.text_edit_singleline(&mut cx.theme.name).changed();
             ui.end_row();
-        }
 
-        ui.label("Panel opacity");
-        changed |= ui
-            .add(egui::Slider::new(&mut t.panel_opacity, 0.0..=1.0).step_by(0.01))
-            .on_hover_text("How much of the background shows through panels")
-            .changed();
-        ui.end_row();
-        ui.label("Corner rounding");
-        changed |= ui.add(egui::Slider::new(&mut t.rounding, 0.0..=24.0).step_by(1.0)).changed();
-        ui.end_row();
-        ui.label("Text size");
-        changed |= ui.add(egui::Slider::new(&mut t.font_size, 10.0..=24.0).step_by(0.5)).changed();
-        ui.end_row();
-        ui.label("Spacing");
-        changed |= ui.add(egui::Slider::new(&mut t.spacing, 2.0..=24.0).step_by(1.0)).changed();
-        ui.end_row();
-    });
+            ui.label("Dark theme");
+            changed |= ui
+                .checkbox(&mut cx.theme.is_dark, "Use dark base style")
+                .on_hover_text("Affects how egui shades built-in controls")
+                .changed();
+            ui.end_row();
+
+            let t = &mut *cx.theme;
+            for (label, color, alpha) in [
+                ("Background", &mut t.background, Alpha::Opaque),
+                ("Panels", &mut t.panel, Alpha::Opaque),
+                ("Text", &mut t.text, Alpha::Opaque),
+                ("Muted text", &mut t.text_muted, Alpha::Opaque),
+                ("Accent", &mut t.accent, Alpha::Opaque),
+                ("Text on accent", &mut t.accent_text, Alpha::Opaque),
+                ("Borders", &mut t.border, Alpha::OnlyBlend),
+            ] {
+                ui.label(label);
+                changed |= color_row(ui, color, alpha);
+                ui.end_row();
+            }
+
+            ui.label("Panel opacity");
+            changed |= ui
+                .add(egui::Slider::new(&mut t.panel_opacity, 0.0..=1.0).step_by(0.01))
+                .on_hover_text("How much of the background shows through panels")
+                .changed();
+            ui.end_row();
+            ui.label("Corner rounding");
+            changed |= ui
+                .add(egui::Slider::new(&mut t.rounding, 0.0..=24.0).step_by(1.0))
+                .changed();
+            ui.end_row();
+            ui.label("Text size");
+            changed |= ui
+                .add(egui::Slider::new(&mut t.font_size, 10.0..=24.0).step_by(0.5))
+                .changed();
+            ui.end_row();
+            ui.label("Spacing");
+            changed |= ui
+                .add(egui::Slider::new(&mut t.spacing, 2.0..=24.0).step_by(1.0))
+                .changed();
+            ui.end_row();
+        });
 
     ui.add_space(cx.theme.spacing);
     changed |= file_setting(
@@ -190,17 +232,24 @@ fn theme_editor(ui: &mut egui::Ui, cx: &mut AppContext) -> bool {
 /// A colour button plus its hex code (which can be typed into).
 fn color_row(ui: &mut egui::Ui, color: &mut HexColor, alpha: Alpha) -> bool {
     ui.horizontal(|ui| {
-        let mut changed = egui::color_picker::color_edit_button_srgba(ui, &mut color.0, alpha).changed();
+        let mut changed =
+            egui::color_picker::color_edit_button_srgba(ui, &mut color.0, alpha).changed();
         // The hex text is kept in egui's memory while typing, so a half-typed
         // code doesn't reset; it is applied once it parses.
         let id = ui.scope_id().with("hex");
-        let mut text = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| color.to_hex());
-        let response = ui.add(egui::TextEdit::singleline(&mut text).desired_width(100.0).font(egui::TextStyle::Monospace));
-        if response.changed() {
-            if let Ok(parsed) = HexColor::parse(text.trim()) {
-                *color = parsed;
-                changed = true;
-            }
+        let mut text = ui
+            .data_mut(|d| d.get_temp::<String>(id))
+            .unwrap_or_else(|| color.to_hex());
+        let response = ui.add(
+            egui::TextEdit::singleline(&mut text)
+                .desired_width(100.0)
+                .font(egui::TextStyle::Monospace),
+        );
+        if response.changed()
+            && let Ok(parsed) = HexColor::parse(text.trim())
+        {
+            *color = parsed;
+            changed = true;
         }
         if response.has_focus() {
             ui.data_mut(|d| d.insert_temp(id, text));
@@ -227,15 +276,20 @@ fn file_setting(
         ui.label(format!("{label}:"));
         let current = field(cx.theme).clone();
         ui.label(RichText::new(current.as_deref().unwrap_or("none")).color(cx.theme.text_muted.0));
-        if ui.button("Choose…").clicked() {
-            if let Some(src) = rfd::FileDialog::new().add_filter(label, extensions).pick_file() {
-                match cx.store.import_file(cx.theme_id, &src, stem) {
-                    Ok(name) => {
-                        *field(cx.theme) = Some(name);
-                        changed = true;
-                    }
-                    Err(e) => cx.notices.push(NoticeKind::Error, format!("Couldn't copy {}: {e}", src.display())),
+        if ui.button("Choose…").clicked()
+            && let Some(src) = rfd::FileDialog::new()
+                .add_filter(label, extensions)
+                .pick_file()
+        {
+            match cx.store.import_file(cx.theme_id, &src, stem) {
+                Ok(name) => {
+                    *field(cx.theme) = Some(name);
+                    changed = true;
                 }
+                Err(e) => cx.notices.push(
+                    NoticeKind::Error,
+                    format!("Couldn't copy {}: {e}", src.display()),
+                ),
             }
         }
         if current.is_some() && ui.button("Remove").clicked() {
@@ -250,21 +304,31 @@ fn file_setting(
 /// theme was added (so the list must be re-read).
 fn theme_files(ui: &mut egui::Ui, cx: &mut AppContext, new_name: &mut String) -> bool {
     let mut added = false;
-    ui.label(
-        RichText::new("Each theme is a folder. To share one, copy its folder; to install one, put the folder in the themes folder.")
-            .color(cx.theme.text_muted.0),
-    );
+    let help = "Each theme is a folder. To share one, copy its folder; \
+                to install one, put the folder in the themes folder.";
+    ui.label(RichText::new(help).color(cx.theme.text_muted.0));
     ui.horizontal(|ui| {
-        ui.add(egui::TextEdit::singleline(new_name).hint_text("New theme name").desired_width(200.0));
+        ui.add(
+            egui::TextEdit::singleline(new_name)
+                .hint_text("New theme name")
+                .desired_width(200.0),
+        );
         let ok = !new_name.trim().is_empty();
-        if ui.add_enabled(ok, egui::Button::new("Save as new theme")).clicked() {
-            cx.actions.push(Action::SaveThemeAs(new_name.trim().to_string()));
+        if ui
+            .add_enabled(ok, egui::Button::new("Save as new theme"))
+            .clicked()
+        {
+            cx.actions
+                .push(Action::SaveThemeAs(new_name.trim().to_string()));
             new_name.clear();
             added = true;
         }
     });
     ui.horizontal(|ui| {
-        if ui.button(icon_text(icon::COPY, "Duplicate", cx.theme.font_size)).clicked() {
+        if ui
+            .button(icon_text(icon::COPY, "Duplicate", cx.theme.font_size))
+            .clicked()
+        {
             cx.actions.push(Action::DuplicateTheme);
             added = true;
         }
@@ -276,7 +340,14 @@ fn theme_files(ui: &mut egui::Ui, cx: &mut AppContext, new_name: &mut String) ->
         {
             cx.actions.push(Action::ResetTheme);
         }
-        if ui.button(icon_text(icon::FOLDER_OPEN, "Open themes folder", cx.theme.font_size)).clicked() {
+        if ui
+            .button(icon_text(
+                icon::FOLDER_OPEN,
+                "Open themes folder",
+                cx.theme.font_size,
+            ))
+            .clicked()
+        {
             open_folder(cx, cx.store.dir().to_path_buf());
         }
         if ui.button("Reload list").clicked() {
@@ -289,6 +360,9 @@ fn theme_files(ui: &mut egui::Ui, cx: &mut AppContext, new_name: &mut String) ->
 /// Opens a folder in the file manager, reporting failures as a notice.
 fn open_folder(cx: &mut AppContext, path: std::path::PathBuf) {
     if let Err(e) = open_in_file_manager(&path) {
-        cx.notices.push(NoticeKind::Error, format!("Couldn't open {}: {e}", path.display()));
+        cx.notices.push(
+            NoticeKind::Error,
+            format!("Couldn't open {}: {e}", path.display()),
+        );
     }
 }

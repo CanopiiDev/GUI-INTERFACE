@@ -44,24 +44,43 @@ mod tests {
     #[test]
     fn display_name_falls_back() {
         assert_eq!(Profile::default().display_name(), "there");
-        let p = Profile { name: "  ".into(), ..Default::default() };
+        let p = Profile {
+            name: "  ".into(),
+            ..Default::default()
+        };
         assert_eq!(p.display_name(), "there");
-        let p = Profile { name: "Pecchi fan".into(), ..Default::default() };
+        let p = Profile {
+            name: "Pecchi fan".into(),
+            ..Default::default()
+        };
         assert_eq!(p.display_name(), "Pecchi fan");
     }
 
     #[test]
     fn avatar_file_name_keeps_lowercase_extension() {
-        assert_eq!(avatar_file_name(std::path::Path::new("/x/Photo.JPG")), "avatar.jpg");
-        assert_eq!(avatar_file_name(std::path::Path::new("me.webp")), "avatar.webp");
-        assert_eq!(avatar_file_name(std::path::Path::new("noext")), "avatar.png");
+        assert_eq!(
+            avatar_file_name(std::path::Path::new("/x/Photo.JPG")),
+            "avatar.jpg"
+        );
+        assert_eq!(
+            avatar_file_name(std::path::Path::new("me.webp")),
+            "avatar.webp"
+        );
+        assert_eq!(
+            avatar_file_name(std::path::Path::new("noext")),
+            "avatar.png"
+        );
     }
 
     #[test]
     fn profile_round_trip() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("profile.json");
-        let p = Profile { name: "N".into(), bio: "b".into(), avatar: Some("avatar.png".into()) };
+        let p = Profile {
+            name: "N".into(),
+            bio: "b".into(),
+            avatar: Some("avatar.png".into()),
+        };
         save_json(&path, &p).unwrap();
         assert_eq!(load_json::<Profile>(&path), LoadOutcome::Loaded(p));
     }

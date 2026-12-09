@@ -150,7 +150,10 @@ mod tests {
     fn json_round_trip() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("s.json");
-        let value = Sample { a: 3, b: "x".into() };
+        let value = Sample {
+            a: 3,
+            b: "x".into(),
+        };
         save_json(&path, &value).unwrap();
         assert_eq!(load_json::<Sample>(&path), LoadOutcome::Loaded(value));
     }
@@ -180,7 +183,10 @@ mod tests {
         fs::write(&path, r#"{"a":7}"#).unwrap();
         assert_eq!(
             load_json::<Sample>(&path),
-            LoadOutcome::Loaded(Sample { a: 7, b: String::new() })
+            LoadOutcome::Loaded(Sample {
+                a: 7,
+                b: String::new()
+            })
         );
     }
 

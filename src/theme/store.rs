@@ -61,14 +61,19 @@ impl ThemeStore {
     /// All themes with a readable `theme.json`, sorted by name.
     /// Broken or empty folders are skipped.
     pub fn list(&self) -> Vec<ThemeEntry> {
-        let Ok(read) = fs::read_dir(&self.dir) else { return Vec::new() };
+        let Ok(read) = fs::read_dir(&self.dir) else {
+            return Vec::new();
+        };
         let mut entries: Vec<ThemeEntry> = read
             .flatten()
             .filter(|e| e.path().is_dir())
             .filter_map(|e| {
                 let id = e.file_name().to_string_lossy().into_owned();
                 match self.load(&id) {
-                    LoadOutcome::Loaded(theme) => Some(ThemeEntry { id, name: theme.name }),
+                    LoadOutcome::Loaded(theme) => Some(ThemeEntry {
+                        id,
+                        name: theme.name,
+                    }),
                     _ => None,
                 }
             })
@@ -98,7 +103,9 @@ impl ThemeStore {
         let problem = match self.load(id) {
             LoadOutcome::Loaded(theme) => return (id.to_string(), theme, None),
             LoadOutcome::Missing(_) => format!("Theme \"{id}\" was not found"),
-            LoadOutcome::Broken { error, .. } => format!("Theme \"{id}\" could not be read ({error})"),
+            LoadOutcome::Broken { error, .. } => {
+                format!("Theme \"{id}\" could not be read ({error})")
+            }
         };
         let (builtin_id, builtin) = match mode {
             ThemeMode::Dark => ("dark", Theme::dark()),
@@ -109,7 +116,11 @@ impl ThemeStore {
             LoadOutcome::Loaded(t) => t,
             _ => builtin,
         };
-        (builtin_id.to_string(), theme, Some(format!("{problem}; using \"{builtin_id}\" instead.")))
+        (
+            builtin_id.to_string(),
+            theme,
+            Some(format!("{problem}; using \"{builtin_id}\" instead.")),
+        )
     }
 
     /// Turns a display name into a folder-safe id that is not taken yet:
@@ -142,7 +153,11 @@ impl ThemeStore {
             .extension()
             .map(|e| e.to_string_lossy().to_lowercase())
             .unwrap_or_default();
-        let name = if ext.is_empty() { stem.to_string() } else { format!("{stem}.{ext}") };
+        let name = if ext.is_empty() {
+            stem.to_string()
+        } else {
+            format!("{stem}.{ext}")
+        };
         fs::create_dir_all(self.folder(id))?;
         fs::copy(src, self.folder(id).join(&name))?;
         Ok(name)
@@ -178,7 +193,10 @@ mod tests {
     fn ensure_builtins_writes_once() {
         let (_d, s) = store();
         s.ensure_builtins().unwrap();
-        let edited = Theme { name: "My dark".into(), ..Theme::dark() };
+        let edited = Theme {
+            name: "My dark".into(),
+            ..Theme::dark()
+        };
         s.save("dark", &edited).unwrap();
         s.ensure_builtins().unwrap();
         assert_eq!(s.load("dark").into_value().name, "My dark");
@@ -197,8 +215,22 @@ mod tests {
     #[test]
     fn list_skips_broken_and_sorts() {
         let (_d, s) = store();
-        s.save("zed", &Theme { name: "Zed".into(), ..Theme::dark() }).unwrap();
-        s.save("alpha", &Theme { name: "Alpha".into(), ..Theme::dark() }).unwrap();
+        s.save(
+            "zed",
+            &Theme {
+                name: "Zed".into(),
+                ..Theme::dark()
+            },
+        )
+        .unwrap();
+        s.save(
+            "alpha",
+            &Theme {
+                name: "Alpha".into(),
+                ..Theme::dark()
+            },
+        )
+        .unwrap();
         fs::create_dir_all(s.folder("broken")).unwrap();
         fs::write(s.folder("broken").join("theme.json"), "{oops").unwrap();
         fs::create_dir_all(s.folder("empty")).unwrap();
@@ -248,7 +280,10 @@ mod tests {
         fs::write(&src, b"png-bytes").unwrap();
         let name = s.import_file("mine", &src, "background").unwrap();
         assert_eq!(name, "background.png");
-        assert_eq!(fs::read(s.folder("mine").join("background.png")).unwrap(), b"png-bytes");
+        assert_eq!(
+            fs::read(s.folder("mine").join("background.png")).unwrap(),
+            b"png-bytes"
+        );
     }
 
     #[test]

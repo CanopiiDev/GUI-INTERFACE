@@ -30,7 +30,7 @@ impl HexColor {
     }
 
     /// Formats as `#rrggbb`, or `#rrggbbaa` when not fully opaque.
-    pub fn to_hex(&self) -> String {
+    pub fn to_hex(self) -> String {
         let [r, g, b, a] = self.0.to_srgba_unmultiplied();
         if a == 255 {
             format!("#{r:02x}{g:02x}{b:02x}")
@@ -185,8 +185,18 @@ mod tests {
 
     #[test]
     fn clamped_limits() {
-        let t = Theme { panel_opacity: 2.0, rounding: -3.0, font_size: 99.0, spacing: 0.0, ..Theme::dark() }.clamped();
-        assert_eq!((t.panel_opacity, t.rounding, t.font_size, t.spacing), (1.0, 0.0, 24.0, 2.0));
+        let t = Theme {
+            panel_opacity: 2.0,
+            rounding: -3.0,
+            font_size: 99.0,
+            spacing: 0.0,
+            ..Theme::dark()
+        }
+        .clamped();
+        assert_eq!(
+            (t.panel_opacity, t.rounding, t.font_size, t.spacing),
+            (1.0, 0.0, 24.0, 2.0)
+        );
     }
 
     #[test]

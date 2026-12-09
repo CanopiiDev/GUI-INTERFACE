@@ -28,7 +28,9 @@ pub fn show(ui: &mut egui::Ui, cx: &mut AppContext, search: &mut String) {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 ui.label(RichText::new(&hello).font(semibold(theme.font_size * 1.7)));
-                ui.label(RichText::new(format!("Your vault: {vault_name}")).color(theme.text_muted.0));
+                ui.label(
+                    RichText::new(format!("Your vault: {vault_name}")).color(theme.text_muted.0),
+                );
             });
         };
         if ui.available_width() < STACK_BELOW {
@@ -61,7 +63,11 @@ fn search_field(ui: &mut egui::Ui, search: &mut String, font_size: f32) {
     let response = ui.add(
         egui::TextEdit::singleline(search)
             .id(id)
-            .hint_text(icon_text(icon::MAGNIFYING_GLASS, "Search everything…   Ctrl+K", font_size))
+            .hint_text(icon_text(
+                icon::MAGNIFYING_GLASS,
+                "Search everything…   Ctrl+K",
+                font_size,
+            ))
             .desired_width(280.0),
     );
     if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K)) {
@@ -77,7 +83,8 @@ fn new_button(ui: &mut egui::Ui, cx: &AppContext) {
         section.format.color = theme.accent_text.0;
     }
     let button = egui::Button::new(label).fill(theme.accent.0);
-    ui.add_enabled(false, button).on_disabled_hover_text("Coming with the Drive");
+    ui.add_enabled(false, button)
+        .on_disabled_hover_text("Coming with the Drive");
 }
 
 /// Moon/sun button that switches between the dark and light theme.
@@ -86,7 +93,11 @@ fn theme_toggle(ui: &mut egui::Ui, cx: &mut AppContext) {
         ThemeMode::Dark => (icon::SUN, "Switch to the light theme"),
         ThemeMode::Light => (icon::MOON, "Switch to the dark theme"),
     };
-    if ui.button(RichText::new(symbol).font(icon_font(18.0))).on_hover_text(tip).clicked() {
+    if ui
+        .button(RichText::new(symbol).font(icon_font(18.0)))
+        .on_hover_text(tip)
+        .clicked()
+    {
         cx.settings.mode = cx.settings.mode.toggled();
         cx.dirty.settings = true;
     }

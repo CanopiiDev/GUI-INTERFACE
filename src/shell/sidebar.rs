@@ -19,7 +19,8 @@ pub fn show(ui: &mut egui::Ui, pages: &[Box<dyn Page>], current: PageId, cx: &mu
     // App name with a small accent-coloured mark.
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), Sense::hover());
-        ui.painter().rect_filled(rect, radius(theme), theme.accent.0);
+        ui.painter()
+            .rect_filled(rect, radius(theme), theme.accent.0);
         ui.label(RichText::new("Pecchi").font(semibold(theme.font_size + 2.0)));
     });
     ui.add_space(12.0);
@@ -37,7 +38,15 @@ pub fn show(ui: &mut egui::Ui, pages: &[Box<dyn Page>], current: PageId, cx: &mu
             *cx.navigate = Some(PageId::Profile);
         }
         let theme = &*cx.theme;
-        if nav_item(ui, theme, icon::GEAR, "Settings & themes", current == PageId::Settings).clicked() {
+        if nav_item(
+            ui,
+            theme,
+            icon::GEAR,
+            "Settings & themes",
+            current == PageId::Settings,
+        )
+        .clicked()
+        {
             *cx.navigate = Some(PageId::Settings);
         }
     });
@@ -47,7 +56,11 @@ pub fn show(ui: &mut egui::Ui, pages: &[Box<dyn Page>], current: PageId, cx: &mu
 fn profile_chip(ui: &mut egui::Ui, cx: &AppContext, selected: bool) -> egui::Response {
     let theme = &*cx.theme;
     let name = cx.profile.name.trim();
-    let shown_name = if name.is_empty() { "Your profile" } else { name };
+    let shown_name = if name.is_empty() {
+        "Your profile"
+    } else {
+        name
+    };
     let fill = tint(theme.text.0, if selected { 0.14 } else { 0.07 });
     let inner = egui::Frame::new()
         .fill(fill)
@@ -60,11 +73,19 @@ fn profile_chip(ui: &mut egui::Ui, cx: &AppContext, selected: bool) -> egui::Res
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     ui.label(RichText::new(shown_name).font(semibold(theme.font_size)));
-                    ui.label(RichText::new("Edit profile").small().color(theme.text_muted.0));
+                    ui.label(
+                        RichText::new("Edit profile")
+                            .small()
+                            .color(theme.text_muted.0),
+                    );
                 });
             });
         });
-    let response = ui.interact(inner.response.rect, ui.scope_id().with("profile-chip"), Sense::click());
+    let response = ui.interact(
+        inner.response.rect,
+        ui.scope_id().with("profile-chip"),
+        Sense::click(),
+    );
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Edit profile"));
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }

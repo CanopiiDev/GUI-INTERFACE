@@ -40,21 +40,35 @@ pub fn install_fonts(ctx: &egui::Context, custom_font: Option<&Path>) -> Option<
 /// SemiBold in front; and the Phosphor icon font.
 pub fn font_definitions(custom: Option<Vec<u8>>) -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
-    fonts.font_data.insert("inter".into(), Arc::new(egui::FontData::from_static(INTER_REGULAR)));
-    fonts.font_data.insert("inter-semibold".into(), Arc::new(egui::FontData::from_static(INTER_SEMIBOLD)));
+    fonts.font_data.insert(
+        "inter".into(),
+        Arc::new(egui::FontData::from_static(INTER_REGULAR)),
+    );
+    fonts.font_data.insert(
+        "inter-semibold".into(),
+        Arc::new(egui::FontData::from_static(INTER_SEMIBOLD)),
+    );
 
     let proportional = fonts.families.entry(FontFamily::Proportional).or_default();
     proportional.insert(0, "inter".into());
     if let Some(bytes) = custom {
-        fonts.font_data.insert("custom".into(), Arc::new(egui::FontData::from_owned(bytes)));
+        fonts
+            .font_data
+            .insert("custom".into(), Arc::new(egui::FontData::from_owned(bytes)));
         // Custom font first; Inter stays as fallback for missing glyphs.
-        fonts.families.entry(FontFamily::Proportional).or_default().insert(0, "custom".into());
+        fonts
+            .families
+            .entry(FontFamily::Proportional)
+            .or_default()
+            .insert(0, "custom".into());
     }
 
     // Semibold family: Inter SemiBold, falling back to the regular chain.
     let mut semibold = vec!["inter-semibold".to_string()];
     semibold.extend(fonts.families[&FontFamily::Proportional].iter().cloned());
-    fonts.families.insert(FontFamily::Name(SEMIBOLD.into()), semibold);
+    fonts
+        .families
+        .insert(FontFamily::Name(SEMIBOLD.into()), semibold);
 
     // Icons. Phosphor is added after the first text font, so an icon
     // mixed into a label ("+ New") still renders. But Inter has its own
@@ -64,7 +78,9 @@ pub fn font_definitions(custom: Option<Vec<u8>>) -> egui::FontDefinitions {
     if let Some(list) = fonts.families.get_mut(&FontFamily::Name(SEMIBOLD.into())) {
         list.push("phosphor".into());
     }
-    fonts.families.insert(FontFamily::Name(ICONS.into()), vec!["phosphor".into()]);
+    fonts
+        .families
+        .insert(FontFamily::Name(ICONS.into()), vec!["phosphor".into()]);
     fonts
 }
 
@@ -90,12 +106,21 @@ pub fn panel_fill(theme: &Theme) -> Color32 {
 /// from the theme's few base colours.
 fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     let f = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
-    Color32::from_rgba_unmultiplied(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()), f(a.a(), b.a()))
+    Color32::from_rgba_unmultiplied(
+        f(a.r(), b.r()),
+        f(a.g(), b.g()),
+        f(a.b(), b.b()),
+        f(a.a(), b.a()),
+    )
 }
 
 /// egui colours for `theme`.
 pub fn visuals_for(theme: &Theme) -> egui::Visuals {
-    let mut v = if theme.is_dark { egui::Visuals::dark() } else { egui::Visuals::light() };
+    let mut v = if theme.is_dark {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
+    };
     let radius = CornerRadius::same(theme.rounding.round() as u8);
     let panel = panel_fill(theme);
     let text = theme.text.0;
@@ -142,7 +167,10 @@ pub fn visuals_for(theme: &Theme) -> egui::Visuals {
 
 /// A full egui style (colours, text sizes, spacing) for `theme`.
 pub fn style_for(theme: &Theme) -> egui::Style {
-    let mut style = egui::Style { visuals: visuals_for(theme), ..Default::default() };
+    let mut style = egui::Style {
+        visuals: visuals_for(theme),
+        ..Default::default()
+    };
     let size = theme.font_size;
     style.text_styles = [
         (TextStyle::Small, FontId::proportional(size * 0.85)),
@@ -164,7 +192,11 @@ pub fn apply(ctx: &egui::Context, theme: &Theme) {
     let style = style_for(theme);
     // Use the same style whether egui thinks it is in dark or light mode,
     // and tell egui which one we are, so built-in widgets shade correctly.
-    ctx.set_theme(if theme.is_dark { egui::Theme::Dark } else { egui::Theme::Light });
+    ctx.set_theme(if theme.is_dark {
+        egui::Theme::Dark
+    } else {
+        egui::Theme::Light
+    });
     ctx.all_styles_mut(|s| *s = style.clone());
 }
 
@@ -179,7 +211,10 @@ mod tests {
         // has glyphs for a–z, so neither may shadow the other: standalone
         // icons use a family that contains only Phosphor…
         let fonts = font_definitions(None);
-        assert_eq!(fonts.families[&FontFamily::Name(ICONS.into())], ["phosphor"]);
+        assert_eq!(
+            fonts.families[&FontFamily::Name(ICONS.into())],
+            ["phosphor"]
+        );
         assert_eq!(icon_font(18.0).family, FontFamily::Name(ICONS.into()));
         // …and text families list their text fonts before Phosphor.
         for family in [FontFamily::Proportional, FontFamily::Name(SEMIBOLD.into())] {
@@ -191,10 +226,20 @@ mod tests {
 
     #[test]
     fn panel_fill_uses_opacity() {
-        let t = Theme { panel_opacity: 0.5, ..Theme::dark() };
+        let t = Theme {
+            panel_opacity: 0.5,
+            ..Theme::dark()
+        };
         let a = panel_fill(&t).a();
         assert!((127..=129).contains(&a), "alpha was {a}");
-        assert_eq!(panel_fill(&Theme { panel_opacity: 1.0, ..Theme::dark() }).a(), 255);
+        assert_eq!(
+            panel_fill(&Theme {
+                panel_opacity: 1.0,
+                ..Theme::dark()
+            })
+            .a(),
+            255
+        );
     }
 
     #[test]
@@ -213,7 +258,11 @@ mod tests {
 
     #[test]
     fn style_uses_theme_sizes() {
-        let t = Theme { font_size: 16.0, spacing: 10.0, ..Theme::dark() };
+        let t = Theme {
+            font_size: 16.0,
+            spacing: 10.0,
+            ..Theme::dark()
+        };
         let s = style_for(&t);
         assert_eq!(s.text_styles[&egui::TextStyle::Body].size, 16.0);
         assert_eq!(s.text_styles[&egui::TextStyle::Heading].size, 16.0 * 1.6);

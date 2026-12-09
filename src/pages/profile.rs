@@ -46,45 +46,72 @@ impl Page for ProfilePage {
                 });
             });
             ui.add_space(theme.spacing);
-            egui::Grid::new("profile-fields").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
-                ui.label("Name");
-                if ui
-                    .add(egui::TextEdit::singleline(&mut cx.profile.name).hint_text("What should Pecchi call you?").desired_width(320.0))
-                    .changed()
-                {
-                    cx.dirty.profile = true;
-                }
-                ui.end_row();
-                ui.label("Bio");
-                if ui
-                    .add(egui::TextEdit::multiline(&mut cx.profile.bio).hint_text("A few words about you").desired_width(320.0).desired_rows(4))
-                    .changed()
-                {
-                    cx.dirty.profile = true;
-                }
-                ui.end_row();
-            });
+            egui::Grid::new("profile-fields")
+                .num_columns(2)
+                .spacing([16.0, 8.0])
+                .show(ui, |ui| {
+                    ui.label("Name");
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut cx.profile.name)
+                                .hint_text("What should Pecchi call you?")
+                                .desired_width(320.0),
+                        )
+                        .changed()
+                    {
+                        cx.dirty.profile = true;
+                    }
+                    ui.end_row();
+                    ui.label("Bio");
+                    if ui
+                        .add(
+                            egui::TextEdit::multiline(&mut cx.profile.bio)
+                                .hint_text("A few words about you")
+                                .desired_width(320.0)
+                                .desired_rows(4),
+                        )
+                        .changed()
+                    {
+                        cx.dirty.profile = true;
+                    }
+                    ui.end_row();
+                });
             ui.add_space(theme.spacing);
-            ui.label(RichText::new("Your profile is stored only in your vault folder.").small().color(theme.text_muted.0));
+            ui.label(
+                RichText::new("Your profile is stored only in your vault folder.")
+                    .small()
+                    .color(theme.text_muted.0),
+            );
         });
     }
 }
 
 /// Lets the user pick a picture and copies it into `.pecchi/` as `avatar.<ext>`.
 fn choose_avatar(cx: &mut AppContext) {
-    let Some(src) = rfd::FileDialog::new().add_filter("Picture", &["png", "jpg", "jpeg", "webp"]).pick_file() else {
+    let Some(src) = rfd::FileDialog::new()
+        .add_filter("Picture", &["png", "jpg", "jpeg", "webp"])
+        .pick_file()
+    else {
         return;
     };
     let name = avatar_file_name(&src);
     match fs::copy(&src, cx.vault.data_dir().join(&name)) {
         Ok(_) => {
             // A previous avatar with another extension is no longer needed.
-            if let Some(old) = cx.profile.avatar.replace(name.clone()).filter(|old| *old != name) {
+            if let Some(old) = cx
+                .profile
+                .avatar
+                .replace(name.clone())
+                .filter(|old| *old != name)
+            {
                 let _ = fs::remove_file(cx.vault.data_dir().join(old));
             }
             cx.dirty.profile = true;
         }
-        Err(e) => cx.notices.push(NoticeKind::Error, format!("Couldn't copy {}: {e}", src.display())),
+        Err(e) => cx.notices.push(
+            NoticeKind::Error,
+            format!("Couldn't copy {}: {e}", src.display()),
+        ),
     }
 }
 

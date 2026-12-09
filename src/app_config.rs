@@ -52,7 +52,10 @@ mod tests {
     #[test]
     fn app_config_round_trip() {
         let dir = tempfile::tempdir().unwrap();
-        let c = AppConfig { last_vault: Some("/v".into()), window_size: Some([1000.0, 700.0]) };
+        let c = AppConfig {
+            last_vault: Some("/v".into()),
+            window_size: Some([1000.0, 700.0]),
+        };
         c.save_to(dir.path()).unwrap();
         assert!(dir.path().join("app.json").is_file());
         assert_eq!(AppConfig::load_from(dir.path()), LoadOutcome::Loaded(c));
@@ -62,9 +65,15 @@ mod tests {
     fn vault_to_open_needs_existing_folder() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(AppConfig::default().vault_to_open(), None);
-        let gone = AppConfig { last_vault: Some(dir.path().join("deleted")), ..Default::default() };
+        let gone = AppConfig {
+            last_vault: Some(dir.path().join("deleted")),
+            ..Default::default()
+        };
         assert_eq!(gone.vault_to_open(), None);
-        let ok = AppConfig { last_vault: Some(dir.path().to_path_buf()), ..Default::default() };
+        let ok = AppConfig {
+            last_vault: Some(dir.path().to_path_buf()),
+            ..Default::default()
+        };
         assert_eq!(ok.vault_to_open(), Some(dir.path()));
     }
 

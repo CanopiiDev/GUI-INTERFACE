@@ -34,12 +34,17 @@ impl Notices {
 
     /// Adds a message with an explicit timestamp (used by tests).
     pub fn push_at(&mut self, kind: NoticeKind, text: impl Into<String>, created: Instant) {
-        self.items.push(Notice { kind, text: text.into(), created });
+        self.items.push(Notice {
+            kind,
+            text: text.into(),
+            created,
+        });
     }
 
     /// Drops messages older than [`NOTICE_LIFETIME`].
     pub fn retain_fresh(&mut self, now: Instant) {
-        self.items.retain(|n| now.saturating_duration_since(n.created) < NOTICE_LIFETIME);
+        self.items
+            .retain(|n| now.saturating_duration_since(n.created) < NOTICE_LIFETIME);
     }
 
     /// How long until the oldest message disappears (to schedule a repaint).
@@ -91,7 +96,10 @@ mod tests {
         assert_eq!(n.next_expiry(t0), None);
         n.push_at(NoticeKind::Info, "a", t0);
         n.push_at(NoticeKind::Info, "b", t0 + Duration::from_secs(2));
-        assert_eq!(n.next_expiry(t0 + Duration::from_secs(1)), Some(Duration::from_secs(5)));
+        assert_eq!(
+            n.next_expiry(t0 + Duration::from_secs(1)),
+            Some(Duration::from_secs(5))
+        );
     }
 
     #[test]

@@ -38,7 +38,8 @@ impl Page for HomePage {
 pub fn cards(ui: &mut egui::Ui, cx: &mut AppContext, pages: &mut [Box<dyn Page>]) {
     let order = home_card_order(pages);
     let gap = cx.theme.spacing * 2.0;
-    let columns = (((ui.available_width() + gap) / (MIN_CARD_WIDTH + gap)).floor() as usize).clamp(1, 3);
+    let columns =
+        (((ui.available_width() + gap) / (MIN_CARD_WIDTH + gap)).floor() as usize).clamp(1, 3);
     ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
     for row in order.chunks(columns) {
         ui.columns(columns, |cols| {

@@ -15,7 +15,10 @@ pub struct Debouncer {
 impl Debouncer {
     /// A debouncer that waits `delay` after the last change.
     pub fn new(delay: Duration) -> Self {
-        Self { delay, dirty_since: None }
+        Self {
+            delay,
+            dirty_since: None,
+        }
     }
 
     /// Records a change at `now`, restarting the wait.
@@ -59,7 +62,10 @@ mod tests {
         assert!(!d.take_due(t0));
         d.mark_dirty(t0);
         assert!(!d.take_due(t0 + Duration::from_millis(499)));
-        assert_eq!(d.remaining(t0 + Duration::from_millis(200)), Some(Duration::from_millis(300)));
+        assert_eq!(
+            d.remaining(t0 + Duration::from_millis(200)),
+            Some(Duration::from_millis(300))
+        );
         assert!(d.take_due(t0 + Duration::from_millis(500)));
         assert!(!d.take_due(t0 + Duration::from_millis(900)));
         assert_eq!(d.remaining(t0), None);

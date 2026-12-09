@@ -19,7 +19,8 @@ pub fn load_background(path: &Path) -> Result<ColorImage, String> {
 /// Decodes the image at `path`, shrinking it so its longest side is at most
 /// `max_side` pixels (keeps memory low). Errors are returned as readable text.
 pub fn load_image(path: &Path, max_side: u32) -> Result<ColorImage, String> {
-    let img = image::open(path).map_err(|e| format!("Couldn't load image {}: {e}", path.display()))?;
+    let img =
+        image::open(path).map_err(|e| format!("Couldn't load image {}: {e}", path.display()))?;
     let (w, h) = (img.width(), img.height());
     let longest = w.max(h);
     let img = if longest > max_side {
@@ -68,7 +69,8 @@ impl Background {
         let path = path?;
         match load_background(path) {
             Ok(img) => {
-                self.texture = Some(ctx.load_texture("background", img, egui::TextureOptions::LINEAR));
+                self.texture =
+                    Some(ctx.load_texture("background", img, egui::TextureOptions::LINEAR));
                 None
             }
             Err(e) => Some(e),
@@ -80,7 +82,12 @@ impl Background {
         painter.rect_filled(screen, 0.0, fallback);
         if let Some(tex) = &self.texture {
             let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-            painter.image(tex.id(), cover_rect(tex.resolution_vec2(), screen), uv, Color32::WHITE);
+            painter.image(
+                tex.id(),
+                cover_rect(tex.resolution_vec2(), screen),
+                uv,
+                Color32::WHITE,
+            );
         }
     }
 }

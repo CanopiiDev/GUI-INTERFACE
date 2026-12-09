@@ -33,11 +33,17 @@ impl Workspace {
         let vault = Vault::open_or_create(root)?;
         let store = ThemeStore::new(vault.themes_dir());
         if let Err(e) = store.ensure_builtins() {
-            notices.push(NoticeKind::Error, format!("Couldn't write the built-in themes: {e}"));
+            notices.push(
+                NoticeKind::Error,
+                format!("Couldn't write the built-in themes: {e}"),
+            );
         }
         let settings = load_json::<VaultSettings>(&vault.settings_path());
         let profile = load_json::<Profile>(&vault.profile_path());
-        for problem in [settings.problem(), profile.problem()].into_iter().flatten() {
+        for problem in [settings.problem(), profile.problem()]
+            .into_iter()
+            .flatten()
+        {
             notices.push(NoticeKind::Error, format!("Using defaults: {problem}"));
         }
         let mut ws = Workspace {
@@ -57,7 +63,9 @@ impl Workspace {
 
     /// Loads the theme the settings ask for (falling back to a built-in).
     pub fn load_active_theme(&mut self, notices: &mut Notices) {
-        let (id, theme, problem) = self.store.resolve(self.settings.active_theme_id(), self.settings.mode);
+        let (id, theme, problem) = self
+            .store
+            .resolve(self.settings.active_theme_id(), self.settings.mode);
         if let Some(problem) = problem {
             notices.push(NoticeKind::Error, problem);
         }
@@ -128,7 +136,10 @@ impl Workspace {
         self.theme_id = id.clone();
         self.dirty.settings = true;
         self.dirty.theme = false; // just written
-        notices.push(NoticeKind::Info, format!("Saved theme \"{}\"", self.theme.name));
+        notices.push(
+            NoticeKind::Info,
+            format!("Saved theme \"{}\"", self.theme.name),
+        );
         Ok(id)
     }
 
@@ -210,11 +221,23 @@ mod tests {
         let (_d, mut ws, mut n) = open();
         ws.theme.accent = crate::theme::HexColor::parse("#ff0000").unwrap();
         ws.profile.name = "Me".into();
-        ws.dirty = Dirty { settings: true, profile: true, theme: true };
+        ws.dirty = Dirty {
+            settings: true,
+            profile: true,
+            theme: true,
+        };
         ws.save_dirty(&mut n);
         assert!(!ws.dirty.any());
-        assert_eq!(ws.store.load("dark").into_value().accent.to_hex(), "#ff0000");
-        assert_eq!(load_json::<Profile>(&ws.vault.profile_path()).into_value().name, "Me");
+        assert_eq!(
+            ws.store.load("dark").into_value().accent.to_hex(),
+            "#ff0000"
+        );
+        assert_eq!(
+            load_json::<Profile>(&ws.vault.profile_path())
+                .into_value()
+                .name,
+            "Me"
+        );
     }
 
     #[test]

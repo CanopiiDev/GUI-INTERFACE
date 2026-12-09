@@ -36,7 +36,11 @@ pub struct VaultSettings {
 
 impl Default for VaultSettings {
     fn default() -> Self {
-        Self { mode: ThemeMode::Dark, dark_theme: "dark".into(), light_theme: "light".into() }
+        Self {
+            mode: ThemeMode::Dark,
+            dark_theme: "dark".into(),
+            light_theme: "light".into(),
+        }
     }
 }
 
@@ -57,7 +61,10 @@ mod tests {
 
     #[test]
     fn mode_serializes_lowercase() {
-        assert_eq!(serde_json::to_string(&ThemeMode::Light).unwrap(), "\"light\"");
+        assert_eq!(
+            serde_json::to_string(&ThemeMode::Light).unwrap(),
+            "\"light\""
+        );
         assert_eq!(ThemeMode::default(), ThemeMode::Dark);
         assert_eq!(ThemeMode::Dark.toggled(), ThemeMode::Light);
     }
@@ -74,7 +81,11 @@ mod tests {
     fn settings_round_trip() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
-        let s = VaultSettings { mode: ThemeMode::Light, dark_theme: "midnight".into(), light_theme: "light".into() };
+        let s = VaultSettings {
+            mode: ThemeMode::Light,
+            dark_theme: "midnight".into(),
+            light_theme: "light".into(),
+        };
         save_json(&path, &s).unwrap();
         assert_eq!(load_json::<VaultSettings>(&path), LoadOutcome::Loaded(s));
     }
