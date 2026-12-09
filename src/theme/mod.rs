@@ -96,6 +96,31 @@ pub struct Theme {
     pub background_image: Option<String>,
     /// Custom font file (.ttf/.otf), relative to the theme folder.
     pub font: Option<String>,
+    /// Far-left icon rail. Derived from `panel` when not set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rail: Option<HexColor>,
+    /// Sidebar column. `panel` when not set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidebar: Option<HexColor>,
+    /// Main content area. Derived from `panel` when not set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub main: Option<HexColor>,
+    /// Errors and destructive buttons.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub danger: Option<HexColor>,
+    /// Success messages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub success: Option<HexColor>,
+}
+
+/// Mixes `a` towards `b` by `t` (clamped to 0..1), channel by channel,
+/// alpha included. Used to derive shades from the theme's base colours.
+pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let f = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    let [ar, ag, ab, aa] = a.to_srgba_unmultiplied();
+    let [br, bg, bb, ba] = b.to_srgba_unmultiplied();
+    Color32::from_rgba_unmultiplied(f(ar, br), f(ag, bg), f(ab, bb), f(aa, ba))
 }
 
 impl Default for Theme {
@@ -105,8 +130,85 @@ impl Default for Theme {
 }
 
 impl Theme {
-    /// The built-in dark theme (matches the approved mockup).
+    /// The built-in dark theme: three surface levels like Discord's (rail
+    /// darkest, sidebar, main area lightest) with Pecchi's peach accent.
     pub fn dark() -> Theme {
+        Theme {
+            name: "Dark".into(),
+            is_dark: true,
+            background: HexColor::lit("#111214"),
+            panel: HexColor::lit("#1f2126"),
+            text: HexColor::lit("#f2f3f5"),
+            text_muted: HexColor::lit("#a3a7b2"),
+            accent: HexColor::lit("#ff8a65"),
+            accent_text: HexColor::lit("#1d1411"),
+            border: HexColor::lit("#ffffff14"),
+            panel_opacity: 0.92,
+            rounding: 8.0,
+            font_size: 14.0,
+            spacing: 8.0,
+            background_image: None,
+            font: None,
+            rail: Some(HexColor::lit("#17181c")),
+            sidebar: None,
+            main: Some(HexColor::lit("#26282e")),
+            danger: None,
+            success: None,
+        }
+    }
+
+    /// The built-in light theme: the same layout with a deeper coral accent
+    /// (white text on it stays readable).
+    pub fn light() -> Theme {
+        Theme {
+            name: "Light".into(),
+            is_dark: false,
+            background: HexColor::lit("#e4e4e8"),
+            panel: HexColor::lit("#f2f2f4"),
+            text: HexColor::lit("#1d1e22"),
+            text_muted: HexColor::lit("#5e616b"),
+            accent: HexColor::lit("#d14a26"),
+            accent_text: HexColor::lit("#ffffff"),
+            border: HexColor::lit("#0000001a"),
+            panel_opacity: 0.96,
+            rail: Some(HexColor::lit("#e3e3e7")),
+            main: Some(HexColor::lit("#ffffff")),
+            ..Theme::dark()
+        }
+    }
+
+    /// Colour of the far-left icon rail: set in the file, or `panel` a
+    /// quarter of the way to black.
+    pub fn rail_color(&self) -> Color32 {
+        self.rail
+            .map_or_else(|| mix(self.panel.0, Color32::BLACK, 0.25), |c| c.0)
+    }
+
+    /// Colour of the sidebar column: set in the file, or `panel`.
+    pub fn sidebar_color(&self) -> Color32 {
+        self.sidebar.unwrap_or(self.panel).0
+    }
+
+    /// Colour of the main content area: set in the file, or `panel` nudged
+    /// slightly towards the text colour (one level "up").
+    pub fn main_color(&self) -> Color32 {
+        self.main
+            .map_or_else(|| mix(self.panel.0, self.text.0, 0.05), |c| c.0)
+    }
+
+    /// Colour for errors and destructive buttons.
+    pub fn danger_color(&self) -> Color32 {
+        self.danger.unwrap_or(HexColor::lit("#e5484d")).0
+    }
+
+    /// Colour for success messages.
+    pub fn success_color(&self) -> Color32 {
+        self.success.unwrap_or(HexColor::lit("#30a46c")).0
+    }
+
+    /// The first built-in dark theme (Pecchi 0.1), kept only to recognise
+    /// built-ins the user never changed so they can be upgraded.
+    pub fn v1_dark() -> Theme {
         Theme {
             name: "Dark".into(),
             is_dark: true,
@@ -123,11 +225,16 @@ impl Theme {
             spacing: 8.0,
             background_image: None,
             font: None,
+            rail: None,
+            sidebar: None,
+            main: None,
+            danger: None,
+            success: None,
         }
     }
 
-    /// The built-in light theme.
-    pub fn light() -> Theme {
+    /// The first built-in light theme (Pecchi 0.1); see [`Theme::v1_dark`].
+    pub fn v1_light() -> Theme {
         Theme {
             name: "Light".into(),
             is_dark: false,
@@ -139,7 +246,7 @@ impl Theme {
             accent_text: HexColor::lit("#ffffff"),
             border: HexColor::lit("#d6d6cf"),
             panel_opacity: 0.9,
-            ..Theme::dark()
+            ..Theme::v1_dark()
         }
     }
 
@@ -201,9 +308,54 @@ mod tests {
 
     #[test]
     fn builtins_match_mockup() {
-        assert_eq!(Theme::dark().accent.to_hex(), "#8fc4ff");
-        assert_eq!(Theme::dark().panel_opacity, 0.78);
-        assert!(!Theme::light().is_dark);
-        assert_eq!(Theme::light().background.to_hex(), "#f4f4f1");
+        let dark = Theme::dark();
+        assert_eq!(dark.accent.to_hex(), "#ff8a65");
+        assert_eq!(dark.accent_text.to_hex(), "#1d1411");
+        assert_eq!(dark.rail.map(HexColor::to_hex).as_deref(), Some("#17181c"));
+        assert_eq!(dark.main.map(HexColor::to_hex).as_deref(), Some("#26282e"));
+        assert_eq!(dark.panel.to_hex(), "#1f2126");
+        assert_eq!(dark.panel_opacity, 0.92);
+        let light = Theme::light();
+        assert!(!light.is_dark);
+        assert_eq!(light.accent.to_hex(), "#d14a26");
+        assert_eq!(light.background.to_hex(), "#e4e4e8");
+        assert_eq!(light.main.map(HexColor::to_hex).as_deref(), Some("#ffffff"));
+    }
+
+    #[test]
+    fn mix_endpoints() {
+        let (a, b) = (
+            Color32::from_rgb(10, 20, 30),
+            Color32::from_rgb(200, 100, 0),
+        );
+        assert_eq!(mix(a, b, 0.0), a);
+        assert_eq!(mix(a, b, 1.0), b);
+        assert_eq!(mix(a, b, 2.0), b, "t is clamped");
+    }
+
+    #[test]
+    fn old_theme_json_derives_surfaces() {
+        let t: Theme = serde_json::from_str(r##"{"panel":"#202020","text":"#ffffff"}"##).unwrap();
+        assert_eq!(t.rail, None);
+        let panel = Color32::from_rgb(0x20, 0x20, 0x20);
+        assert_eq!(t.rail_color(), mix(panel, Color32::BLACK, 0.25));
+        assert_eq!(t.sidebar_color(), panel);
+        assert_eq!(t.main_color(), mix(panel, Color32::WHITE, 0.05));
+        assert_eq!(HexColor(t.danger_color()).to_hex(), "#e5484d");
+        assert_eq!(HexColor(t.success_color()).to_hex(), "#30a46c");
+        // Saving doesn't add keys the file didn't have.
+        let saved = serde_json::to_string(&t).unwrap();
+        assert!(!saved.contains("\"rail\""), "{saved}");
+    }
+
+    #[test]
+    fn explicit_surface_wins() {
+        let t = Theme {
+            rail: Some(HexColor::lit("#010203")),
+            danger: Some(HexColor::lit("#aa0000")),
+            ..Theme::dark()
+        };
+        assert_eq!(t.rail_color(), Color32::from_rgb(1, 2, 3));
+        assert_eq!(t.danger_color(), Color32::from_rgb(0xaa, 0, 0));
     }
 }

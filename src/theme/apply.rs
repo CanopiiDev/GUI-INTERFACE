@@ -3,7 +3,7 @@
 //! This is the only place that maps theme values onto egui; UI code reads
 //! colours from the theme (or from egui's style) and never hard-codes them.
 
-use crate::theme::Theme;
+use crate::theme::{Theme, mix};
 use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, Stroke, TextStyle};
 use std::path::Path;
 use std::sync::Arc;
@@ -113,21 +113,15 @@ pub fn semibold(size: f32) -> FontId {
 /// The panel colour with the theme's opacity applied, so the background
 /// shows through sidebar and cards.
 pub fn panel_fill(theme: &Theme) -> Color32 {
-    let [r, g, b, _] = theme.panel.0.to_srgba_unmultiplied();
-    let alpha = (theme.panel_opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
-    Color32::from_rgba_unmultiplied(r, g, b, alpha)
+    with_opacity(theme.panel.0, theme.panel_opacity)
 }
 
-/// Mixes `a` towards `b` by `t` (0..1). Used to derive hover/press shades
-/// from the theme's few base colours.
-fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
-    let f = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
-    Color32::from_rgba_unmultiplied(
-        f(a.r(), b.r()),
-        f(a.g(), b.g()),
-        f(a.b(), b.b()),
-        f(a.a(), b.a()),
-    )
+/// `color` with its alpha replaced by `opacity` (0..1), so the wallpaper can
+/// show through a surface.
+pub fn with_opacity(color: Color32, opacity: f32) -> Color32 {
+    let [r, g, b, _] = color.to_srgba_unmultiplied();
+    let alpha = (opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+    Color32::from_rgba_unmultiplied(r, g, b, alpha)
 }
 
 /// egui colours for `theme`.
@@ -153,13 +147,18 @@ pub fn visuals_for(theme: &Theme) -> egui::Visuals {
     v.hyperlink_color = theme.accent.0;
     v.selection.bg_fill = theme.accent.0;
     v.selection.stroke = Stroke::new(1.0, theme.accent_text.0);
-    v.panel_fill = panel;
-    v.window_fill = panel;
+    // Panels default to the main-area colour; popups and windows use the
+    // sidebar colour, like menus in Discord.
+    v.panel_fill = with_opacity(theme.main_color(), theme.panel_opacity);
+    v.window_fill = theme.sidebar_color();
     v.window_stroke = border;
     v.window_corner_radius = radius;
     v.menu_corner_radius = radius;
-    v.extreme_bg_color = mix(theme.panel.0, theme.background.0, 0.5);
-    v.text_edit_bg_color = Some(widget_bg);
+    // Text fields are sunk into the darkest surface, as in Discord.
+    v.extreme_bg_color = theme.rail_color();
+    v.text_edit_bg_color = Some(theme.rail_color());
+    v.error_fg_color = theme.danger_color();
+    v.warn_fg_color = mix(theme.danger_color(), Color32::YELLOW, 0.5);
     v.faint_bg_color = widget_bg;
 
     for (w, bg) in [
@@ -264,7 +263,14 @@ mod tests {
         let v = visuals_for(&light);
         assert!(!v.dark_mode);
         assert_eq!(v.selection.bg_fill, light.accent.0);
-        assert_eq!(v.window_fill, panel_fill(&light));
+        // Popups use the sidebar colour; panels the main-area colour.
+        assert_eq!(v.window_fill, light.sidebar_color());
+        assert_eq!(
+            v.panel_fill,
+            with_opacity(light.main_color(), light.panel_opacity)
+        );
+        assert_eq!(v.text_edit_bg_color, Some(light.rail_color()));
+        assert_eq!(v.error_fg_color, light.danger_color());
         // Text colour comes from the widget styles, not a global override,
         // so selected items can use "text on accent" instead.
         assert_eq!(v.override_text_color, None);

@@ -189,6 +189,41 @@ fn theme_editor(ui: &mut egui::Ui, cx: &mut AppContext) -> bool {
                 ui.end_row();
             }
 
+            // Optional colours: "Auto" derives them from the ones above, so
+            // a theme only needs the basics; untick it to pick your own.
+            let derived = [
+                t.rail_color(),
+                t.sidebar_color(),
+                t.main_color(),
+                t.danger_color(),
+                t.success_color(),
+            ];
+            let optional = [
+                ("Icon rail", &mut t.rail),
+                ("Sidebar", &mut t.sidebar),
+                ("Main area", &mut t.main),
+                ("Danger", &mut t.danger),
+                ("Success", &mut t.success),
+            ];
+            for ((label, slot), auto_value) in optional.into_iter().zip(derived) {
+                ui.label(label);
+                ui.horizontal(|ui| {
+                    let mut auto = slot.is_none();
+                    if ui
+                        .checkbox(&mut auto, "Auto")
+                        .on_hover_text("Work this colour out from the panel and accent colours")
+                        .changed()
+                    {
+                        *slot = (!auto).then_some(HexColor(auto_value));
+                        changed = true;
+                    }
+                    if let Some(color) = slot {
+                        changed |= color_row(ui, color, Alpha::Opaque);
+                    }
+                });
+                ui.end_row();
+            }
+
             ui.label("Panel opacity");
             changed |= ui
                 .add(egui::Slider::new(&mut t.panel_opacity, 0.0..=1.0).step_by(0.01))
