@@ -7,6 +7,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod app_config;
+mod debounce;
+mod notices;
+mod profile;
+mod settings;
 mod vault;
 
 fn main() -> eframe::Result {
