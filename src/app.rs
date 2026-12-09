@@ -1,0 +1,343 @@
+//! The top-level application: owns the open vault ([`Workspace`]) and draws
+//! background, sidebar, the current page and notices every frame.
+
+use crate::app_config::AppConfig;
+use crate::debounce::Debouncer;
+use crate::notices::{NoticeKind, Notices};
+use crate::pages::first_run::FirstRun;
+use crate::pages::{Dirty, PageId, home};
+use crate::shell::sidebar::{self, SIDEBAR_WIDTH};
+use crate::shell::widgets;
+use crate::theme::Theme;
+use crate::theme::apply;
+use crate::theme::background::{Background, load_image};
+use crate::vault::{FileKey, file_key};
+use crate::workspace::Workspace;
+use eframe::egui;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// How long after the last change settings, theme and profile are saved.
+const AUTOSAVE_DELAY: Duration = Duration::from_millis(500);
+
+/// Avatars are shown at most ~96 px; 256 keeps them sharp on HiDPI screens.
+const AVATAR_MAX_SIDE: u32 = 256;
+
+/// Holds all of Pecchi's runtime state and draws one frame at a time.
+pub struct PecchiApp {
+    /// OS config folder (`None` if the OS has no home folder).
+    config_dir: Option<PathBuf>,
+    config: AppConfig,
+    /// The open vault; `None` while the first-run screen is shown.
+    workspace: Option<Workspace>,
+    first_run: FirstRun,
+    notices: Notices,
+    background: Background,
+    /// The avatar picture and the (file, modified time) it was loaded from.
+    avatar: Option<egui::TextureHandle>,
+    avatar_key: Option<FileKey>,
+    /// The theme last applied to egui, to avoid re-applying every frame.
+    applied: Option<Theme>,
+    /// The custom font file (and its modified time) fonts were last
+    /// installed with.
+    font_key: Option<Option<FileKey>>,
+    /// Waits for a pause in editing before saving.
+    autosave: Debouncer,
+    /// Window size seen last frame, saved to the app config on exit.
+    window_size: Option<[f32; 2]>,
+}
+
+impl PecchiApp {
+    /// Creates the app: loads the app config and re-opens the last vault.
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        let mut notices = Notices::default();
+        let config_dir = AppConfig::config_dir();
+        let config = match &config_dir {
+            Some(dir) => {
+                let loaded = AppConfig::load_from(dir);
+                if let Some(p) = loaded.problem() {
+                    notices.push(NoticeKind::Error, format!("Using default app config: {p}"));
+                }
+                loaded.into_value()
+            }
+            None => AppConfig::default(),
+        };
+        let workspace =
+            config
+                .vault_to_open()
+                .and_then(|p| match Workspace::open(p, &mut notices) {
+                    Ok(ws) => Some(ws),
+                    Err(e) => {
+                        notices.push(
+                            NoticeKind::Error,
+                            format!("Couldn't open vault {}: {e}", p.display()),
+                        );
+                        None
+                    }
+                });
+        apply::apply(&cc.egui_ctx, &Theme::dark());
+        Self {
+            config_dir,
+            config,
+            workspace,
+            first_run: FirstRun::default(),
+            notices,
+            background: Background::default(),
+            avatar: None,
+            avatar_key: None,
+            applied: None,
+            font_key: None,
+            autosave: Debouncer::new(AUTOSAVE_DELAY),
+            window_size: None,
+        }
+    }
+
+    /// The theme to draw with: the vault's, or the built-in dark one on the
+    /// first-run screen.
+    fn theme(&self) -> Theme {
+        self.workspace
+            .as_ref()
+            .map_or_else(Theme::dark, |ws| ws.theme.clone())
+    }
+
+    /// Applies theme, font, background and avatar when they changed.
+    fn sync_look(&mut self, ctx: &egui::Context) {
+        let theme = self.theme();
+        // The modified time is part of the key, so a font file replaced under
+        // the same name is picked up too.
+        let font = self
+            .workspace
+            .as_ref()
+            .and_then(Workspace::font_path)
+            .map(|p| file_key(&p));
+        if self.font_key.as_ref() != Some(&font) {
+            let path = font.as_ref().map(|(p, _)| p.as_path());
+            if let Some(problem) = apply::install_fonts(ctx, path) {
+                self.notices.push(NoticeKind::Error, problem);
+            }
+            self.font_key = Some(font);
+        }
+        if self.applied.as_ref() != Some(&theme) {
+            apply::apply(ctx, &theme);
+            self.applied = Some(theme);
+        }
+        let background = self.workspace.as_ref().and_then(Workspace::background_path);
+        if let Some(problem) = self.background.sync(ctx, background.as_deref()) {
+            self.notices.push(NoticeKind::Error, problem);
+        }
+        let avatar = self.workspace.as_ref().and_then(Workspace::avatar_path);
+        self.sync_avatar(ctx, avatar.as_deref());
+    }
+
+    /// Reloads the avatar texture when the file or its contents changed.
+    fn sync_avatar(&mut self, ctx: &egui::Context, path: Option<&Path>) {
+        // The modified time catches a new picture saved under the same name.
+        let key = path.map(file_key);
+        if key == self.avatar_key {
+            return;
+        }
+        self.avatar_key = key;
+        self.avatar = path.and_then(|p| match load_image(p, AVATAR_MAX_SIDE) {
+            Ok(img) => Some(ctx.load_texture("avatar", img, egui::TextureOptions::LINEAR)),
+            Err(e) => {
+                self.notices.push(NoticeKind::Error, e);
+                None
+            }
+        });
+    }
+
+    /// Opens the vault chosen on the first-run screen and remembers it.
+    fn finish_first_run(&mut self, folder: PathBuf, name: String) {
+        match Workspace::open(&folder, &mut self.notices) {
+            Ok(mut ws) => {
+                if !name.is_empty() {
+                    ws.profile.name = name;
+                    ws.dirty.profile = true;
+                    ws.save_dirty(&mut self.notices);
+                }
+                self.workspace = Some(ws);
+                self.save_app_config();
+            }
+            Err(e) => self.first_run.error = Some(format!("Couldn't use this folder: {e}")),
+        }
+    }
+
+    /// Saves the app config (last vault, window size) to the OS config folder.
+    fn save_app_config(&mut self) {
+        let Some(dir) = &self.config_dir else { return };
+        self.config.last_vault = self
+            .workspace
+            .as_ref()
+            .map(|ws| ws.vault.root().to_path_buf());
+        if self.window_size.is_some() {
+            self.config.window_size = self.window_size;
+        }
+        if let Err(e) = self.config.save_to(dir) {
+            self.notices
+                .push(NoticeKind::Error, format!("Couldn't save app config: {e}"));
+        }
+    }
+
+    /// Draws the notices in the bottom-right corner, newest at the bottom.
+    fn show_notices(&mut self, ctx: &egui::Context) {
+        if self.notices.is_empty() {
+            return;
+        }
+        let theme = self.theme();
+        let mut dismissed = None;
+        egui::Area::new(egui::Id::unique("notices"))
+            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -16.0))
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                ui.set_max_width(380.0);
+                for (i, notice) in self.notices.iter().enumerate() {
+                    let color = match notice.kind {
+                        NoticeKind::Error => ui.visuals().error_fg_color,
+                        NoticeKind::Info => theme.text.0,
+                    };
+                    widgets::card_frame(&theme)
+                        .fill(widgets::tint(theme.panel.0, 0.96))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(&notice.text).color(color),
+                                    )
+                                    .wrap(),
+                                );
+                                let close = ui.button(
+                                    egui::RichText::new(egui_phosphor::regular::X)
+                                        .font(apply::icon_font(14.0)),
+                                );
+                                if close.on_hover_text("Dismiss").clicked() {
+                                    dismissed = Some(i);
+                                }
+                            });
+                        });
+                }
+            });
+        if let Some(i) = dismissed {
+            self.notices.dismiss(i);
+        }
+        if let Some(wait) = self.notices.next_expiry(Instant::now()) {
+            ctx.request_repaint_after(wait);
+        }
+    }
+}
+
+impl eframe::App for PecchiApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.notices.retain_fresh(Instant::now());
+        self.sync_look(&ctx);
+        self.window_size = ctx
+            .input(|i| i.viewport().inner_rect)
+            .map(|r| [r.width(), r.height()]);
+
+        // 1. Background (colour, then image) behind everything.
+        let theme = self.theme();
+        self.background.paint(
+            &ctx.layer_painter(egui::LayerId::background()),
+            ctx.content_rect(),
+            theme.background.0,
+        );
+
+        let Some(ws) = &mut self.workspace else {
+            // No vault yet: the first-run screen.
+            let chosen = egui::CentralPanel::default()
+                .frame(egui::Frame::NONE.inner_margin(24.0))
+                .show(ui, |ui| self.first_run.ui(ui, &theme))
+                .inner;
+            if let Some((folder, name)) = chosen {
+                self.finish_first_run(folder, name);
+            }
+            self.show_notices(&ctx);
+            return;
+        };
+
+        // 2. Sidebar, slightly more opaque than cards so text stays readable.
+        let mut navigate = None;
+        let mut changed = Dirty::default();
+        let mut actions = Vec::new();
+        let sidebar_frame = egui::Frame::new()
+            .fill(widgets::tint(
+                ws.theme.panel.0,
+                (ws.theme.panel_opacity + 0.08).min(1.0),
+            ))
+            .stroke(egui::Stroke::new(1.0, ws.theme.border.0))
+            .inner_margin(12.0);
+        {
+            let (pages, current, mut cx) = ws.parts(
+                &mut self.notices,
+                &mut navigate,
+                &mut changed,
+                &mut actions,
+                self.avatar.as_ref(),
+            );
+            egui::Panel::left("sidebar")
+                .exact_size(SIDEBAR_WIDTH)
+                .resizable(false)
+                .frame(sidebar_frame)
+                .show(ui, |ui| sidebar::show(ui, pages, current, &mut cx));
+        }
+
+        // 3. The current page. The panel itself is transparent so the
+        //    background shows around the cards.
+        let margin = ws.theme.spacing * 3.0;
+        {
+            let (pages, current, mut cx) = ws.parts(
+                &mut self.notices,
+                &mut navigate,
+                &mut changed,
+                &mut actions,
+                self.avatar.as_ref(),
+            );
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE.inner_margin(margin))
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .auto_shrink(false)
+                        .show(ui, |ui| {
+                            if current == PageId::Home {
+                                // Home first draws its welcome bar, then every
+                                // other page's dashboard card.
+                                let (home_page, others) =
+                                    pages.split_first_mut().expect("Home page");
+                                home_page.ui(ui, &mut cx);
+                                ui.add_space(cx.theme.spacing * 2.0);
+                                home::cards(ui, &mut cx, others);
+                            } else if let Some(page) = pages.iter_mut().find(|p| p.id() == current)
+                            {
+                                page.ui(ui, &mut cx);
+                            }
+                        });
+                });
+        }
+
+        // 4. React to what happened this frame.
+        let now = Instant::now();
+        if let Some(id) = navigate {
+            ws.current = id;
+        }
+        if ws.end_frame(changed, actions, &mut self.notices) {
+            self.autosave.mark_dirty(now);
+        }
+        if self.autosave.take_due(now) {
+            ws.save_dirty(&mut self.notices);
+        }
+        if let Some(wait) = self.autosave.remaining(now) {
+            ctx.request_repaint_after(wait);
+        }
+
+        self.show_notices(&ctx);
+    }
+
+    /// Saves anything not yet saved before the window closes.
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.autosave.flush();
+        if let Some(ws) = &mut self.workspace {
+            ws.save_dirty(&mut self.notices);
+        }
+        self.save_app_config();
+    }
+}
