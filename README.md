@@ -15,14 +15,43 @@ What it will hold:
 
 ## Status
 
-This is the first piece: the **app shell**.
+This is the **app shell**, laid out like Discord:
 
-- the sidebar dashboard with a Home page;
+- a server rail on the far left with one icon per part of the app;
+- a channel-style sidebar with each part's views, and your profile at the bottom;
+- a header with the current view and a search pill;
+- a Home overview with a greeting, quick actions and cards for every part;
+- a full-screen Settings window (profile, appearance, theme editor, window, vault, about);
 - themes you can edit live, with background images and custom fonts;
-- the profile editor;
-- the first-run vault picker.
+- a profile card that pops up from your avatar.
 
-The other pages show "Coming soon" for now.
+The other parts show "Coming soon" for now.
+
+![Home](docs/screenshots/home.png)
+
+| | |
+|---|---|
+| ![Quick switcher](docs/screenshots/quick-switcher.png) | ![Settings](docs/screenshots/settings.png) |
+| ![Profile card](docs/screenshots/profile-card.png) | ![Light mode](docs/screenshots/home-light.png) |
+| ![First run](docs/screenshots/first-run.png) | |
+
+### Shortcuts
+
+| Keys | What it does |
+|---|---|
+| `Ctrl` + `K` | Quick switcher: jump to any page, view or setting |
+| `Ctrl` + `,` | Open Settings |
+| `Esc` | Close the topmost window, card or switcher |
+
+On macOS use `Cmd` instead of `Ctrl`.
+
+### Start with your computer
+
+The first-run screen has a switch for *Start Pecchi when my computer starts* (on by default).
+You can change it later in **Settings → Window**, together with *Start minimised*.
+Pecchi registers itself the normal way for each system: the Run key for your user on Windows,
+a Launch Agent on macOS and an autostart `.desktop` file on Linux. If you move the program,
+it fixes the entry the next time it starts.
 
 ## Build and run
 

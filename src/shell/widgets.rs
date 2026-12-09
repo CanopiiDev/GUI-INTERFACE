@@ -2,22 +2,13 @@
 //! sizes come from the active [`Theme`].
 
 use crate::theme::Theme;
-use crate::theme::apply::{icon_font, panel_fill, semibold};
+use crate::theme::apply::{icon_font, semibold};
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Response, Sense, Stroke, Vec2};
 
 /// `color` with its alpha set to `alpha` (0..1). Used for subtle highlights.
 pub fn tint(color: Color32, alpha: f32) -> Color32 {
     let [r, g, b, _] = color.to_srgba_unmultiplied();
     Color32::from_rgba_unmultiplied(r, g, b, (alpha.clamp(0.0, 1.0) * 255.0) as u8)
-}
-
-/// The semi-transparent frame used for cards and the welcome bar.
-pub fn card_frame(theme: &Theme) -> egui::Frame {
-    egui::Frame::new()
-        .fill(panel_fill(theme))
-        .stroke(Stroke::new(1.0, theme.border.0))
-        .corner_radius(CornerRadius::same((theme.rounding + 2.0).round() as u8))
-        .inner_margin(theme.spacing * 2.0)
 }
 
 /// Text with a leading icon, e.g. for buttons: `icon_text(FOLDER_OPEN, "Open folder", 14.0)`.
@@ -357,6 +348,25 @@ pub fn toggle_switch(ui: &mut egui::Ui, theme: &Theme, on: &mut bool) -> Respons
     } else {
         response
     }
+}
+
+/// A 64×1 white texture whose alpha fades from 1 to 0 left to right. Tint it
+/// to draw a colour fading out. Made once and kept in egui's memory.
+pub fn fade_texture(ctx: &egui::Context) -> egui::TextureHandle {
+    let id = egui::Id::unique("home-fade");
+    if let Some(tex) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
+        return tex;
+    }
+    let pixels = (0..64)
+        .map(|i| {
+            let a = 1.0 - i as f32 / 63.0;
+            Color32::from_white_alpha((a * a * 255.0) as u8)
+        })
+        .collect();
+    let image = egui::ColorImage::new([64, 1], pixels);
+    let tex = ctx.load_texture("home-fade", image, egui::TextureOptions::LINEAR);
+    ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
+    tex
 }
 
 #[cfg(test)]

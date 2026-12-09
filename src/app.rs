@@ -5,7 +5,7 @@ use crate::app_config::AppConfig;
 use crate::autostart::{self, OsAutostart};
 use crate::debounce::Debouncer;
 use crate::notices::{NoticeKind, Notices};
-use crate::pages::first_run::FirstRun;
+use crate::pages::first_run::{FirstRun, FirstRunChoice};
 use crate::pages::{Dirty, Location, PageId, home};
 use crate::shell::header;
 use crate::shell::layers::{Layer, Layers};
@@ -16,7 +16,6 @@ use crate::shell::settings_overlay::{SettingsOverlay, SettingsSection, WindowPre
 use crate::shell::sidebar::{self, SIDEBAR_WIDTH};
 use crate::shell::title_bar::{self, TITLE_BAR_HEIGHT};
 use crate::shell::user_panel::{self, USER_PANEL_HEIGHT};
-use crate::shell::widgets;
 use crate::theme::apply;
 use crate::theme::background::{Background, load_image};
 use crate::theme::{self, Theme};
@@ -28,6 +27,9 @@ use std::time::{Duration, Instant};
 
 /// How long after the last change settings, theme and profile are saved.
 const AUTOSAVE_DELAY: Duration = Duration::from_millis(500);
+
+/// How long a new toast takes to slide in, in seconds.
+const TOAST_SLIDE: f32 = 0.2;
 
 /// Avatars are shown at most ~96 px; 256 keeps them sharp on HiDPI screens.
 const AVATAR_MAX_SIDE: u32 = 256;
@@ -207,8 +209,26 @@ impl PecchiApp {
         });
     }
 
-    /// Opens the vault chosen on the first-run screen and remembers it.
-    fn finish_first_run(&mut self, folder: PathBuf, name: String) {
+    /// Opens the vault chosen on the first-run screen, remembers it and,
+    /// if asked, adds Pecchi to the computer's start-up list.
+    fn finish_first_run(&mut self, choice: FirstRunChoice) {
+        let FirstRunChoice {
+            folder,
+            name,
+            start_with_pc,
+        } = choice;
+        if start_with_pc {
+            let result = match &self.exe {
+                Some(exe) => autostart::set(&mut self.autostart, &mut self.config, true, exe),
+                None => Err("Pecchi couldn't find its own program file".to_string()),
+            };
+            if let Err(e) = result {
+                self.notices.push(
+                    NoticeKind::Error,
+                    format!("Couldn't make Pecchi start with your computer: {e}"),
+                );
+            }
+        }
         match Workspace::open(&folder, &mut self.notices) {
             Ok(mut ws) => {
                 if !name.is_empty() {
@@ -239,51 +259,115 @@ impl PecchiApp {
         }
     }
 
-    /// Draws the notices in the bottom-right corner, newest at the bottom.
+    /// Draws the notices as toasts in the bottom-right corner, newest at
+    /// the bottom. A new toast slides in from the right.
     fn show_notices(&mut self, ctx: &egui::Context) {
         if self.notices.is_empty() {
             return;
         }
         let theme = self.theme();
+        let now = Instant::now();
         let mut dismissed = None;
-        egui::Area::new(egui::Id::unique("notices"))
-            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -16.0))
-            .order(egui::Order::Foreground)
-            .show(ctx, |ui| {
-                ui.set_max_width(380.0);
-                for (i, notice) in self.notices.iter().enumerate() {
-                    let color = match notice.kind {
-                        NoticeKind::Error => ui.visuals().error_fg_color,
-                        NoticeKind::Info => theme.text.0,
-                    };
-                    widgets::card_frame(&theme)
-                        .fill(widgets::tint(theme.panel.0, 0.96))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(&notice.text).color(color),
-                                    )
-                                    .wrap(),
-                                );
-                                let close = ui.button(
-                                    egui::RichText::new(egui_phosphor::regular::X)
-                                        .font(apply::icon_font(14.0)),
-                                );
-                                if close.on_hover_text("Dismiss").clicked() {
-                                    dismissed = Some(i);
-                                }
-                            });
-                        });
-                }
-            });
+        let mut bottom = 16.0;
+        let mut sliding = false;
+        let notices: Vec<_> = self.notices.iter().cloned().enumerate().collect();
+        // Newest first, from the bottom up.
+        for (i, notice) in notices.into_iter().rev() {
+            let (stripe, symbol) = match notice.kind {
+                NoticeKind::Error => (theme.danger_color(), egui_phosphor::regular::WARNING_CIRCLE),
+                NoticeKind::Info => (theme.accent.0, egui_phosphor::regular::INFO),
+            };
+            let area = egui::Area::new(egui::Id::unique(("notice", i)))
+                .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -bottom))
+                .order(egui::Order::Foreground)
+                .show(ctx, |ui| {
+                    if toast(ui, &theme, stripe, symbol, &notice.text) {
+                        dismissed = Some(i);
+                    }
+                });
+            bottom += area.response.rect.height() + 8.0;
+            // Slide in over 0.2 s (ease-out), then stay put.
+            let t = (now.saturating_duration_since(notice.created).as_secs_f32() / TOAST_SLIDE)
+                .clamp(0.0, 1.0);
+            let offset = (1.0 - t) * (1.0 - t) * (area.response.rect.width() + 16.0);
+            sliding |= t < 1.0;
+            ctx.set_transform_layer(
+                area.response.layer_id,
+                egui::emath::TSTransform::from_translation(egui::vec2(offset, 0.0)),
+            );
+            ctx.move_to_top(area.response.layer_id);
+        }
         if let Some(i) = dismissed {
             self.notices.dismiss(i);
         }
-        if let Some(wait) = self.notices.next_expiry(Instant::now()) {
+        if sliding {
+            ctx.request_repaint();
+        } else if let Some(wait) = self.notices.next_expiry(now) {
             ctx.request_repaint_after(wait);
         }
     }
+}
+
+/// One toast: a card with a coloured stripe on the left, an icon, the
+/// text and a close button. Returns `true` when closed.
+fn toast(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    stripe: egui::Color32,
+    symbol: &str,
+    text: &str,
+) -> bool {
+    let mut closed = false;
+    let inner = egui::Frame::new()
+        .fill(theme.sidebar_color())
+        .stroke(egui::Stroke::new(1.0, theme.border.0))
+        .corner_radius(8)
+        .inner_margin(egui::Margin {
+            left: 18,
+            right: 10,
+            top: 12,
+            bottom: 12,
+        })
+        .shadow(egui::Shadow {
+            offset: [0, 6],
+            blur: 18,
+            spread: 0,
+            color: egui::Color32::from_black_alpha(90),
+        })
+        .show(ui, |ui| {
+            ui.set_max_width(340.0);
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(symbol)
+                        .font(apply::icon_font(18.0))
+                        .color(stripe),
+                );
+                ui.add(egui::Label::new(egui::RichText::new(text).color(theme.text.0)).wrap());
+                let close = ui.add(
+                    egui::Button::new(
+                        egui::RichText::new(egui_phosphor::regular::X)
+                            .font(apply::icon_font(14.0))
+                            .color(theme.text_muted.0),
+                    )
+                    .frame(false),
+                );
+                closed = close.on_hover_text("Dismiss").clicked();
+            });
+        });
+    // The stripe along the left edge, inside the rounded corners.
+    let rect = inner.response.rect;
+    let bar = egui::Rect::from_min_size(rect.min, egui::vec2(4.0, rect.height()));
+    ui.painter().rect_filled(
+        bar,
+        egui::CornerRadius {
+            nw: 8,
+            sw: 8,
+            ne: 0,
+            se: 0,
+        },
+        stripe,
+    );
+    closed
 }
 
 /// Opens the settings overlay at `section` (or where it was last), on top
@@ -355,11 +439,11 @@ impl eframe::App for PecchiApp {
         let Some(ws) = &mut self.workspace else {
             // No vault yet: the first-run screen.
             let chosen = egui::CentralPanel::default()
-                .frame(egui::Frame::NONE.inner_margin(24.0))
+                .frame(egui::Frame::NONE)
                 .show(ui, |ui| self.first_run.ui(ui, &theme))
                 .inner;
-            if let Some((folder, name)) = chosen {
-                self.finish_first_run(folder, name);
+            if let Some(choice) = chosen {
+                self.finish_first_run(choice);
             }
             self.show_notices(&ctx);
             if custom_frame {

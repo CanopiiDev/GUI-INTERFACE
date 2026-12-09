@@ -3,11 +3,11 @@
 //! collect things from the whole app once there are any.
 
 use crate::pages::{AppContext, Location, Page, PageId, View};
-use crate::shell::widgets::{avatar_at, empty_state, icon_chip, tint};
+use crate::shell::widgets::{avatar_at, empty_state, fade_texture, icon_chip, tint};
 use crate::theme::apply::{icon_font, semibold};
 use crate::theme::mix;
 use chrono::{Local, Timelike};
-use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Rect, Sense, Stroke, vec2};
+use eframe::egui::{self, Align2, CornerRadius, FontId, Rect, Sense, Stroke, vec2};
 use egui_phosphor::regular as icon;
 
 /// The Overview never gets wider than this; on big windows it is centred.
@@ -178,25 +178,6 @@ fn hero(ui: &mut egui::Ui, cx: &AppContext) {
         FontId::proportional(theme.font_size - 1.0),
         theme.text_muted.0,
     );
-}
-
-/// A 64×1 white texture whose alpha fades from 1 to 0 left to right. Made
-/// once and kept in egui's memory.
-fn fade_texture(ctx: &egui::Context) -> egui::TextureHandle {
-    let id = egui::Id::unique("home-fade");
-    if let Some(tex) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
-        return tex;
-    }
-    let pixels = (0..64)
-        .map(|i| {
-            let a = 1.0 - i as f32 / 63.0;
-            Color32::from_white_alpha((a * a * 255.0) as u8)
-        })
-        .collect();
-    let image = egui::ColorImage::new([64, 1], pixels);
-    let tex = ctx.load_texture("home-fade", image, egui::TextureOptions::LINEAR);
-    ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
-    tex
 }
 
 /// Four tiles for the things you will do most. They wait for their part
