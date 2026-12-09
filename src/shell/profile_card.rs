@@ -40,27 +40,13 @@ impl ProfileCard {
         if !self.open {
             return false;
         }
-        let card_fill = theme.rail_color();
         let mut edit = false;
         let area = egui::Area::new(egui::Id::unique("profile-card"))
             .order(egui::Order::Foreground)
             .fixed_pos(anchor.left_top() + vec2(0.0, -8.0))
             .pivot(Align2::LEFT_BOTTOM)
             .show(ctx, |ui| {
-                egui::Frame::new()
-                    .fill(card_fill)
-                    .stroke(egui::Stroke::new(1.0, theme.border.0))
-                    .corner_radius(CornerRadius::same(ROUND))
-                    .shadow(egui::Shadow {
-                        offset: [0, 8],
-                        blur: 24,
-                        spread: 0,
-                        color: Color32::from_black_alpha(100),
-                    })
-                    .show(ui, |ui| {
-                        ui.set_width(WIDTH);
-                        edit = contents(ui, theme, profile, picture, card_fill);
-                    });
+                edit = card(ui, theme, profile, picture);
             });
 
         // A click anywhere else closes the card. The anchor is left out so
@@ -77,6 +63,32 @@ impl ProfileCard {
         }
         edit
     }
+}
+
+/// Draws the whole card (also used as the live preview in Settings).
+/// Returns `true` when "Edit profile" was clicked.
+pub fn card(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    profile: &Profile,
+    picture: Option<&egui::TextureHandle>,
+) -> bool {
+    let card_fill = theme.rail_color();
+    egui::Frame::new()
+        .fill(card_fill)
+        .stroke(egui::Stroke::new(1.0, theme.border.0))
+        .corner_radius(CornerRadius::same(ROUND))
+        .shadow(egui::Shadow {
+            offset: [0, 8],
+            blur: 24,
+            spread: 0,
+            color: Color32::from_black_alpha(100),
+        })
+        .show(ui, |ui| {
+            ui.set_width(WIDTH);
+            contents(ui, theme, profile, picture, card_fill)
+        })
+        .inner
 }
 
 /// Banner, avatar, name, bio and the button. Returns `true` on "Edit profile".

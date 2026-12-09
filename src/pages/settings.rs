@@ -1,151 +1,293 @@
-//! "Settings & themes": choose which theme dark and light mode use, edit the
-//! active theme live, and manage theme folders.
+//! Settings → Appearance and Theme editor: choose light or dark and which
+//! theme each mode uses, edit the active theme live, and manage theme
+//! folders.
 //!
 //! Every edit changes `cx.theme` directly, so the window updates while you
 //! drag a slider; the app saves the theme ~0.5 s after the last change.
 
 use crate::notices::NoticeKind;
 use crate::os::open_in_file_manager;
+use crate::pages::profile::subheading;
 use crate::pages::{Action, AppContext};
 use crate::settings::ThemeMode;
-use crate::shell::widgets::{card_frame, icon_text};
-use crate::theme::HexColor;
+use crate::shell::widgets::{icon_text, tint};
 use crate::theme::apply::semibold;
 use crate::theme::store::ThemeEntry;
-use eframe::egui::{self, RichText, color_picker::Alpha};
+use crate::theme::{HexColor, Theme, mix};
+use eframe::egui::{
+    self, Color32, CornerRadius, Rect, RichText, Sense, Stroke, color_picker::Alpha, pos2, vec2,
+};
 use egui_phosphor::regular as icon;
 
-/// The Settings & themes page.
-#[derive(Default)]
-pub struct SettingsPage {
-    /// Theme folders found on disk; `None` = read them again next frame.
-    themes: Option<Vec<ThemeEntry>>,
-    /// Name typed into "Save as new theme".
-    new_name: String,
-}
+/// Size of a theme card's preview.
+const CARD_WIDTH: f32 = 168.0;
+const CARD_PREVIEW: f32 = 96.0;
 
-impl SettingsPage {
-    /// Draws the page's content.
-    pub fn ui(&mut self, ui: &mut egui::Ui, cx: &mut AppContext) {
-        let themes = self.themes.get_or_insert_with(|| cx.store.list()).clone();
-        let heading = semibold(cx.theme.font_size * 1.8);
-        ui.label(RichText::new("Settings & themes").font(heading));
-        ui.add_space(cx.theme.spacing);
-
-        section(ui, cx, "Which theme to use", |ui, cx| {
-            theme_choice(ui, cx, &themes)
-        });
-        let title = format!("Edit \"{}\"", cx.theme.name);
-        section(ui, cx, &title, theme_editor);
-        let refresh = section(ui, cx, "Theme files", |ui, cx| {
-            theme_files(ui, cx, &mut self.new_name)
-        });
-        if refresh {
-            self.themes = None; // a theme was added: re-read the list
+/// Settings → Appearance. `themes` are all theme folders with their
+/// themes loaded (for the previews).
+pub fn appearance(ui: &mut egui::Ui, cx: &mut AppContext, themes: &[(ThemeEntry, Theme)]) {
+    let theme = cx.theme.clone();
+    // The theme a mode uses, for its preview. The active one is the live,
+    // possibly edited theme.
+    let theme_for = |cx: &AppContext, mode: ThemeMode| -> Theme {
+        let id = match mode {
+            ThemeMode::Dark => &cx.settings.dark_theme,
+            ThemeMode::Light => &cx.settings.light_theme,
+        };
+        if cx.settings.mode == mode {
+            return cx.theme.clone();
         }
-        section(ui, cx, "Vault", |ui, cx| {
-            ui.label(format!(
-                "Your files are kept in {}",
-                cx.vault.root().display()
-            ));
-            if ui
-                .button(icon_text(
-                    icon::FOLDER_OPEN,
-                    "Open vault folder",
-                    cx.theme.font_size,
-                ))
-                .clicked()
-            {
-                open_folder(cx, cx.vault.root().to_path_buf());
+        themes.iter().find(|(e, _)| &e.id == id).map_or_else(
+            || match mode {
+                ThemeMode::Dark => Theme::dark(),
+                ThemeMode::Light => Theme::light(),
+            },
+            |(_, t)| t.clone(),
+        )
+    };
+
+    subheading(ui, &theme, "MODE");
+    let gap = 16.0;
+    let tile_width = ((ui.available_width() - gap) / 2.0).max(120.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = gap;
+        for (mode, label) in [(ThemeMode::Dark, "Dark"), (ThemeMode::Light, "Light")] {
+            let preview = theme_for(cx, mode);
+            let selected = cx.settings.mode == mode;
+            if choice_tile(ui, &theme, &preview, label, selected, tile_width, 120.0) && !selected {
+                cx.settings.mode = mode;
+                cx.dirty.settings = true;
             }
-            false
+        }
+    });
+
+    ui.add_space(24.0);
+    let mode_name = match cx.settings.mode {
+        ThemeMode::Dark => "DARK",
+        ThemeMode::Light => "LIGHT",
+    };
+    subheading(ui, &theme, &format!("THEME FOR {mode_name} MODE"));
+    let columns = (((ui.available_width() + 12.0) / (CARD_WIDTH + 12.0)).floor() as usize).max(1);
+    for row in themes.chunks(columns) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            for (entry, loaded) in row {
+                let active = entry.id == cx.theme_id;
+                let preview = if active {
+                    cx.theme.clone()
+                } else {
+                    loaded.clone()
+                };
+                if choice_tile(
+                    ui,
+                    &theme,
+                    &preview,
+                    &entry.name,
+                    active,
+                    CARD_WIDTH,
+                    CARD_PREVIEW,
+                ) && !active
+                {
+                    match cx.settings.mode {
+                        ThemeMode::Dark => cx.settings.dark_theme = entry.id.clone(),
+                        ThemeMode::Light => cx.settings.light_theme = entry.id.clone(),
+                    }
+                    cx.dirty.settings = true;
+                }
+            }
         });
+        ui.add_space(12.0);
+    }
+
+    ui.add_space(12.0);
+    subheading(ui, &theme, "TEXT SIZE");
+    let mut size = cx.theme.font_size;
+    if ui
+        .add(
+            egui::Slider::new(&mut size, 10.0..=24.0)
+                .step_by(0.5)
+                .suffix(" pt"),
+        )
+        .changed()
+    {
+        cx.theme.font_size = size;
+        cx.dirty.theme = true;
+    }
+
+    ui.add_space(24.0);
+    subheading(ui, &theme, "WALLPAPER");
+    ui.label(
+        RichText::new("A picture behind the whole window. It is copied into the theme's folder.")
+            .color(theme.text_muted.0),
+    );
+    ui.add_space(4.0);
+    if file_setting(
+        ui,
+        cx,
+        "Wallpaper",
+        &["png", "jpg", "jpeg", "webp"],
+        "background",
+        |t| &mut t.background_image,
+    ) {
+        cx.dirty.theme = true;
     }
 }
 
-/// A titled card. Returns what `body` returns.
-fn section(
+/// A clickable tile: a mini preview of `preview` with `label` under it,
+/// outlined in the accent colour when `selected`. Returns `true` when
+/// clicked.
+fn choice_tile(
     ui: &mut egui::Ui,
-    cx: &mut AppContext,
-    title: &str,
-    body: impl FnOnce(&mut egui::Ui, &mut AppContext) -> bool,
+    theme: &Theme,
+    preview: &Theme,
+    label: &str,
+    selected: bool,
+    width: f32,
+    preview_height: f32,
 ) -> bool {
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(width, preview_height + 40.0), Sense::click());
+    response
+        .widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, selected, label));
+    let painter = ui.painter();
+    let round = CornerRadius::same(8);
+    painter.rect_filled(
+        rect,
+        round,
+        mix(theme.main_color(), theme.rail_color(), 0.5),
+    );
+    let inner = Rect::from_min_size(
+        rect.min + vec2(8.0, 8.0),
+        vec2(width - 16.0, preview_height - 8.0),
+    );
+    mini_preview(painter, inner, preview);
+    // A radio dot and the name under the preview.
+    let dot = pos2(rect.left() + 18.0, rect.bottom() - 16.0);
+    painter.circle_stroke(
+        dot,
+        7.0,
+        Stroke::new(
+            2.0,
+            if selected {
+                theme.accent.0
+            } else {
+                theme.text_muted.0
+            },
+        ),
+    );
+    if selected {
+        painter.circle_filled(dot, 3.5, theme.accent.0);
+    }
+    painter.text(
+        dot + vec2(14.0, 0.0),
+        egui::Align2::LEFT_CENTER,
+        label,
+        semibold(theme.font_size),
+        theme.text.0,
+    );
+    let border = if selected {
+        Stroke::new(2.0, theme.accent.0)
+    } else if response.hovered() {
+        Stroke::new(1.0, tint(theme.text.0, 0.3))
+    } else {
+        Stroke::new(1.0, theme.border.0)
+    };
+    painter.rect_stroke(rect, round, border, egui::StrokeKind::Inside);
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+}
+
+/// A tiny picture of Pecchi drawn in `theme`'s colours: rail, sidebar and
+/// main area with a few placeholder lines and cards.
+pub fn mini_preview(painter: &egui::Painter, rect: Rect, theme: &Theme) {
+    let round = CornerRadius::same(6);
+    painter.rect_filled(rect, round, theme.main_color());
+    let h = rect.height();
+    let rail = Rect::from_min_size(rect.min, vec2(rect.width() * 0.12, h));
+    painter.rect_filled(
+        rail,
+        CornerRadius {
+            nw: 6,
+            sw: 6,
+            ne: 0,
+            se: 0,
+        },
+        theme.rail_color(),
+    );
+    let sidebar = Rect::from_min_size(rail.right_top(), vec2(rect.width() * 0.26, h));
+    painter.rect_filled(sidebar, 0.0, theme.sidebar_color());
+    // Rail buttons: the first in the accent colour.
+    let r = (rail.width() * 0.3).min(h * 0.07);
+    for i in 0..4 {
+        let c = pos2(rail.center().x, rail.top() + r * 2.0 + i as f32 * r * 3.0);
+        let fill = if i == 0 {
+            theme.accent.0
+        } else {
+            mix(theme.sidebar_color(), theme.text.0, 0.15)
+        };
+        painter.circle_filled(c, r, fill);
+    }
+    // Sidebar lines, the first one highlighted.
+    let line = |y: f32, width: f32, color: Color32| {
+        let left = sidebar.left() + sidebar.width() * 0.12;
+        let bar = Rect::from_min_size(pos2(left, y), vec2(width, (h * 0.05).max(2.0)));
+        painter.rect_filled(bar, 2.0, color);
+    };
+    for i in 0..4 {
+        let y = sidebar.top() + h * (0.12 + i as f32 * 0.13);
+        let color = if i == 0 {
+            theme.text.0
+        } else {
+            tint(theme.text_muted.0, 0.7)
+        };
+        line(y, sidebar.width() * if i == 0 { 0.7 } else { 0.55 }, color);
+    }
+    // Main area: a header line and two cards, one with an accent button.
+    let main = Rect::from_min_max(sidebar.right_top(), rect.max).shrink(rect.width() * 0.04);
+    painter.rect_filled(
+        Rect::from_min_size(main.min, vec2(main.width() * 0.45, (h * 0.06).max(2.0))),
+        2.0,
+        tint(theme.text.0, 0.8),
+    );
+    let card_h = main.height() * 0.32;
+    for i in 0..2 {
+        let card = Rect::from_min_size(
+            pos2(
+                main.left(),
+                main.top() + main.height() * 0.18 + i as f32 * (card_h + main.height() * 0.08),
+            ),
+            vec2(main.width(), card_h),
+        );
+        painter.rect_filled(card, 3.0, mix(theme.main_color(), theme.rail_color(), 0.6));
+        if i == 0 {
+            let button = Rect::from_min_size(
+                card.left_bottom() + vec2(card.width() * 0.06, -card_h * 0.42),
+                vec2(card.width() * 0.3, card_h * 0.26),
+            );
+            painter.rect_filled(button, 2.0, theme.accent.0);
+        }
+    }
+}
+
+/// Settings → Theme editor: every value of the active theme, plus the
+/// theme files buttons. Returns `true` when a theme was added or the list
+/// should be re-read.
+pub fn theme_editor(ui: &mut egui::Ui, cx: &mut AppContext, new_name: &mut String) -> bool {
     let theme = cx.theme.clone();
-    let result = card_frame(&theme)
-        .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.vertical(|ui| {
-                ui.label(RichText::new(title).font(semibold(theme.font_size + 2.0)));
-                ui.add_space(theme.spacing * 0.5);
-                body(ui, cx)
-            })
-            .inner
-        })
-        .inner;
-    ui.add_space(theme.spacing * 2.0);
-    result
-}
-
-/// Pickers for the dark-mode and light-mode theme, plus the current mode.
-fn theme_choice(ui: &mut egui::Ui, cx: &mut AppContext, themes: &[ThemeEntry]) -> bool {
-    egui::Grid::new("theme-choice")
-        .num_columns(2)
-        .spacing([16.0, 8.0])
-        .show(ui, |ui| {
-            ui.label("Mode");
-            ui.horizontal(|ui| {
-                for (mode, label) in [(ThemeMode::Dark, "Dark"), (ThemeMode::Light, "Light")] {
-                    if ui
-                        .selectable_label(cx.settings.mode == mode, label)
-                        .clicked()
-                        && cx.settings.mode != mode
-                    {
-                        cx.settings.mode = mode;
-                        cx.dirty.settings = true;
-                    }
-                }
-            });
-            ui.end_row();
-
-            ui.label("Theme in dark mode");
-            if theme_combo(ui, "dark-theme", &mut cx.settings.dark_theme, themes) {
-                cx.dirty.settings = true;
-            }
-            ui.end_row();
-
-            ui.label("Theme in light mode");
-            if theme_combo(ui, "light-theme", &mut cx.settings.light_theme, themes) {
-                cx.dirty.settings = true;
-            }
-            ui.end_row();
-        });
-    false
-}
-
-/// A drop-down of all themes. Returns `true` when the choice changed.
-fn theme_combo(ui: &mut egui::Ui, id: &str, selected: &mut String, themes: &[ThemeEntry]) -> bool {
-    let shown = themes
-        .iter()
-        .find(|t| &t.id == selected)
-        .map_or(selected.as_str(), |t| t.name.as_str())
-        .to_string();
-    let mut changed = false;
-    egui::ComboBox::from_id_salt(id)
-        .selected_text(shown)
-        .width(220.0)
-        .show_ui(ui, |ui| {
-            for t in themes {
-                if ui.selectable_label(*selected == t.id, &t.name).clicked() && *selected != t.id {
-                    *selected = t.id.clone();
-                    changed = true;
-                }
-            }
-        });
-    changed
+    subheading(
+        ui,
+        &theme,
+        &format!("EDITING \"{}\"", cx.theme.name.to_uppercase()),
+    );
+    theme_values(ui, cx);
+    ui.add_space(24.0);
+    subheading(ui, &theme, "THEME FILES");
+    theme_files(ui, cx, new_name)
 }
 
 /// Live editor for every value of the active theme.
-fn theme_editor(ui: &mut egui::Ui, cx: &mut AppContext) -> bool {
+fn theme_values(ui: &mut egui::Ui, cx: &mut AppContext) {
     let mut changed = false;
     egui::Grid::new("theme-editor")
         .num_columns(2)
@@ -249,7 +391,6 @@ fn theme_editor(ui: &mut egui::Ui, cx: &mut AppContext) -> bool {
     if changed {
         cx.dirty.theme = true;
     }
-    false
 }
 
 /// A colour button plus its hex code (which can be typed into).

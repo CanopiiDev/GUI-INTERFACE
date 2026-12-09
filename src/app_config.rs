@@ -22,6 +22,10 @@ pub struct AppConfig {
     pub system_title_bar: bool,
     /// When Pecchi was started by the computer at login, start minimised.
     pub start_minimized: bool,
+    /// The exe that was added to the OS start-up list, so a moved exe can
+    /// be registered again (see `autostart::sync_on_start`). Whether
+    /// autostart is on is always read from the OS, not from here.
+    pub autostart_path: Option<PathBuf>,
 }
 
 impl AppConfig {

@@ -2,6 +2,7 @@
 //! background, sidebar, the current page and notices every frame.
 
 use crate::app_config::AppConfig;
+use crate::autostart::{self, OsAutostart};
 use crate::debounce::Debouncer;
 use crate::notices::{NoticeKind, Notices};
 use crate::pages::first_run::FirstRun;
@@ -11,6 +12,7 @@ use crate::shell::layers::{Layer, Layers};
 use crate::shell::profile_card::ProfileCard;
 use crate::shell::quick_switcher::{self, QuickSwitcher, Target};
 use crate::shell::rail::{self, RAIL_WIDTH};
+use crate::shell::settings_overlay::{SettingsOverlay, SettingsSection, WindowPrefs};
 use crate::shell::sidebar::{self, SIDEBAR_WIDTH};
 use crate::shell::title_bar::{self, TITLE_BAR_HEIGHT};
 use crate::shell::user_panel::{self, USER_PANEL_HEIGHT};
@@ -64,6 +66,12 @@ pub struct PecchiApp {
     layers: Layers,
     /// The Ctrl+K quick switcher's state.
     switcher: QuickSwitcher,
+    /// The settings overlay's state.
+    settings: SettingsOverlay,
+    /// The OS start-up list ("Start Pecchi when my computer starts").
+    autostart: OsAutostart,
+    /// The running exe, registered in the start-up list.
+    exe: Option<PathBuf>,
     /// Where the user panel's avatar button was drawn last frame (the
     /// profile card opens above it).
     user_area: egui::Rect,
@@ -101,6 +109,25 @@ impl PecchiApp {
         let args: Vec<String> = std::env::args().collect();
         let pending_minimize = AppConfig::launched_at_login(&args) && config.start_minimized;
         let decorations_applied = Some(config.system_title_bar);
+        // If Pecchi starts with the computer but the exe moved (e.g. a new
+        // download in another folder), point the start-up entry here.
+        let mut config = config;
+        let exe = autostart::current_exe();
+        let mut os_autostart = match &exe {
+            Some(path) => OsAutostart::new(path),
+            None => OsAutostart::unavailable("Pecchi couldn't find its own program file"),
+        };
+        if let Some(path) = &exe
+            && let Ok(true) =
+                autostart::sync_on_start(&mut os_autostart, config.autostart_path.as_deref(), path)
+        {
+            config.autostart_path = Some(path.clone());
+            if let Some(dir) = &config_dir
+                && let Err(e) = config.save_to(dir)
+            {
+                notices.push(NoticeKind::Error, format!("Couldn't save app config: {e}"));
+            }
+        }
         Self {
             config_dir,
             config,
@@ -119,6 +146,9 @@ impl PecchiApp {
             profile_card: ProfileCard::default(),
             layers: Layers::default(),
             switcher: QuickSwitcher::default(),
+            settings: SettingsOverlay::default(),
+            autostart: os_autostart,
+            exe,
             user_area: egui::Rect::NOTHING,
         }
     }
@@ -256,6 +286,25 @@ impl PecchiApp {
     }
 }
 
+/// Opens the settings overlay at `section` (or where it was last), on top
+/// of everything but the quick switcher, and closes the profile card.
+fn open_settings(
+    layers: &mut Layers,
+    settings: &mut SettingsOverlay,
+    section: Option<SettingsSection>,
+    ctx: &egui::Context,
+) {
+    if layers.is_open(Layer::Settings) {
+        if let Some(section) = section {
+            settings.section = section;
+        }
+    } else {
+        settings.open_at(section, ctx.input(|i| i.time));
+        layers.open(Layer::Settings);
+    }
+    layers.close(Layer::ProfileCard);
+}
+
 impl eframe::App for PecchiApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
@@ -288,6 +337,7 @@ impl eframe::App for PecchiApp {
         let custom_frame = !self.config.system_title_bar;
         if custom_frame {
             let location = match &self.workspace {
+                Some(_) if self.layers.is_open(Layer::Settings) => "Settings".to_string(),
                 Some(ws) => ws
                     .pages
                     .iter()
@@ -337,7 +387,7 @@ impl eframe::App for PecchiApp {
             }
         }
         if settings_key {
-            self.layers.open(Layer::Settings);
+            open_settings(&mut self.layers, &mut self.settings, None, &ctx);
         }
         if escape {
             self.layers.close_topmost();
@@ -407,12 +457,13 @@ impl eframe::App for PecchiApp {
             changed.settings = true;
         }
         if panel_event.open_settings {
-            self.layers.open(Layer::Settings);
+            open_settings(&mut self.layers, &mut self.settings, None, &ctx);
         }
 
         // 4. The current view: header on top, then the content, scrolling.
         let main_fill = apply::with_opacity(ws.theme.main_color(), ws.theme.panel_opacity);
         let mut search_clicked = false;
+        let mut config_changed = false;
         {
             let (pages, current, mut cx) = ws.parts(
                 &mut self.notices,
@@ -452,9 +503,26 @@ impl eframe::App for PecchiApp {
             self.switcher.reset();
             self.layers.open(Layer::Switcher);
         }
+        if self.layers.is_open(Layer::Settings) {
+            let (_, _, mut cx) = ws.parts(
+                &mut self.notices,
+                &mut navigate,
+                &mut changed,
+                &mut actions,
+                self.avatar.as_ref(),
+            );
+            let mut window = WindowPrefs {
+                config: &mut self.config,
+                autostart: &mut self.autostart,
+                exe: self.exe.as_deref(),
+                changed: &mut config_changed,
+            };
+            if !self.settings.show(&ctx, &mut cx, &mut window) {
+                self.layers.close(Layer::Settings);
+            }
+        }
         self.profile_card.open = self.layers.is_open(Layer::ProfileCard);
-        // "Edit profile" opens the settings overlay (Task 7).
-        let _edit_profile = self.profile_card.show(
+        let edit_profile = self.profile_card.show(
             &ctx,
             &ws.theme,
             &ws.profile,
@@ -464,6 +532,14 @@ impl eframe::App for PecchiApp {
         if !self.profile_card.open {
             self.layers.close(Layer::ProfileCard);
         }
+        if edit_profile {
+            open_settings(
+                &mut self.layers,
+                &mut self.settings,
+                Some(SettingsSection::Profile),
+                &ctx,
+            );
+        }
         if self.layers.is_open(Layer::Switcher) {
             let entries = quick_switcher::entries(&ws.pages);
             let chosen = self.switcher.show(&ctx, &ws.theme, &entries);
@@ -472,7 +548,9 @@ impl eframe::App for PecchiApp {
             }
             match chosen {
                 Some(Target::Go(to)) => navigate = Some(to),
-                Some(Target::OpenSettings(_section)) => self.layers.open(Layer::Settings),
+                Some(Target::OpenSettings(section)) => {
+                    open_settings(&mut self.layers, &mut self.settings, Some(section), &ctx);
+                }
                 Some(Target::ToggleMode) => {
                     ws.settings.mode = ws.settings.mode.toggled();
                     changed.settings = true;
@@ -497,6 +575,10 @@ impl eframe::App for PecchiApp {
         }
         if let Some(wait) = self.autosave.remaining(now) {
             ctx.request_repaint_after(wait);
+        }
+
+        if config_changed {
+            self.save_app_config();
         }
 
         self.show_notices(&ctx);

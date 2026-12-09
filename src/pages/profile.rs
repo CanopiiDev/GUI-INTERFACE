@@ -1,30 +1,37 @@
-//! The profile editor: avatar, display name and bio. This is Pecchi's
+//! Settings → My profile: avatar, display name and bio. This is Pecchi's
 //! "account" — it only exists in your vault, nothing goes online.
 
 use crate::notices::NoticeKind;
 use crate::pages::AppContext;
 use crate::profile::avatar_file_name;
-use crate::shell::widgets::{avatar, card_frame};
+use crate::shell::profile_card;
+use crate::shell::widgets::avatar;
+use crate::theme::Theme;
 use crate::theme::apply::semibold;
 use crate::vault::safe_child;
 use eframe::egui::{self, RichText};
 use std::fs;
 
-/// The Profile page.
-#[derive(Default)]
-pub struct ProfilePage;
-
-impl ProfilePage {
-    /// Draws the page's content.
-    pub fn ui(&mut self, ui: &mut egui::Ui, cx: &mut AppContext) {
-        let theme = cx.theme.clone();
-        ui.label(RichText::new("Profile").font(semibold(theme.font_size * 1.8)));
-        ui.add_space(theme.spacing);
-        card_frame(&theme).show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
+/// Settings → My profile: the editor on the left, a live preview of the
+/// profile card on the right (it moves below on narrow windows).
+pub fn profile_section(ui: &mut egui::Ui, cx: &mut AppContext) {
+    let theme = cx.theme.clone();
+    let preview_width = 300.0;
+    let side_by_side = ui.available_width() >= 300.0 + 24.0 + preview_width;
+    let editor_width = if side_by_side {
+        ui.available_width() - preview_width - 24.0
+    } else {
+        ui.available_width()
+    };
+    let editor = |ui: &mut egui::Ui, cx: &mut AppContext| {
+        ui.vertical(|ui| {
+            ui.set_width(editor_width);
+            subheading(ui, &theme, "PICTURE");
             ui.horizontal(|ui| {
-                avatar(ui, &theme, cx.avatar, cx.profile.display_name(), 96.0);
+                avatar(ui, &theme, cx.avatar, cx.profile.display_name(), 80.0);
+                ui.add_space(12.0);
                 ui.vertical(|ui| {
+                    ui.add_space(14.0);
                     if ui.button("Choose picture…").clicked() {
                         choose_avatar(cx);
                     }
@@ -33,45 +40,71 @@ impl ProfilePage {
                     }
                 });
             });
-            ui.add_space(theme.spacing);
-            egui::Grid::new("profile-fields")
-                .num_columns(2)
-                .spacing([16.0, 8.0])
-                .show(ui, |ui| {
-                    ui.label("Name");
-                    if ui
-                        .add(
-                            egui::TextEdit::singleline(&mut cx.profile.name)
-                                .hint_text("What should Pecchi call you?")
-                                .desired_width(320.0),
-                        )
-                        .changed()
-                    {
-                        cx.dirty.profile = true;
-                    }
-                    ui.end_row();
-                    ui.label("Bio");
-                    if ui
-                        .add(
-                            egui::TextEdit::multiline(&mut cx.profile.bio)
-                                .hint_text("A few words about you")
-                                .desired_width(320.0)
-                                .desired_rows(4),
-                        )
-                        .changed()
-                    {
-                        cx.dirty.profile = true;
-                    }
-                    ui.end_row();
-                });
-            ui.add_space(theme.spacing);
+            ui.add_space(20.0);
+            subheading(ui, &theme, "DISPLAY NAME");
+            if ui
+                .add(
+                    egui::TextEdit::singleline(&mut cx.profile.name)
+                        .hint_text("What should Pecchi call you?")
+                        .desired_width(f32::INFINITY)
+                        .margin(egui::Margin::symmetric(10, 8)),
+                )
+                .changed()
+            {
+                cx.dirty.profile = true;
+            }
+            ui.add_space(20.0);
+            subheading(ui, &theme, "ABOUT ME");
+            if ui
+                .add(
+                    egui::TextEdit::multiline(&mut cx.profile.bio)
+                        .hint_text("A few words about you")
+                        .desired_width(f32::INFINITY)
+                        .desired_rows(4)
+                        .margin(egui::Margin::symmetric(10, 8)),
+                )
+                .changed()
+            {
+                cx.dirty.profile = true;
+            }
+            ui.add_space(12.0);
             ui.label(
-                RichText::new("Your profile is stored only in your vault folder.")
-                    .small()
-                    .color(theme.text_muted.0),
+                RichText::new(
+                    "Your profile is stored only in your vault folder. Nothing goes online.",
+                )
+                .small()
+                .color(theme.text_muted.0),
             );
         });
+    };
+    let preview = |ui: &mut egui::Ui, cx: &mut AppContext| {
+        ui.vertical(|ui| {
+            subheading(ui, &theme, "PREVIEW");
+            // The preview's button does nothing: you are already here.
+            profile_card::card(ui, &theme, cx.profile, cx.avatar);
+        });
+    };
+    if side_by_side {
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 24.0;
+            editor(ui, cx);
+            preview(ui, cx);
+        });
+    } else {
+        editor(ui, cx);
+        ui.add_space(24.0);
+        preview(ui, cx);
     }
+}
+
+/// A small uppercase muted label above a group of settings.
+pub fn subheading(ui: &mut egui::Ui, theme: &Theme, text: &str) {
+    ui.label(
+        RichText::new(text)
+            .font(semibold(theme.font_size - 2.0))
+            .color(theme.text_muted.0),
+    );
+    ui.add_space(6.0);
 }
 
 /// Lets the user pick a picture and copies it into `.pecchi/` as `avatar.<ext>`.

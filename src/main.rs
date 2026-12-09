@@ -8,6 +8,7 @@
 
 mod app;
 mod app_config;
+mod autostart;
 mod debounce;
 mod notices;
 mod os;

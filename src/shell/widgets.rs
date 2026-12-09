@@ -335,6 +335,30 @@ pub fn empty_state(ui: &mut egui::Ui, theme: &Theme, icon: &str, title: &str, te
     });
 }
 
+/// An on/off switch (40×24) with a sliding knob: accent when on, muted
+/// when off. Clicking flips `on` and marks the response changed.
+pub fn toggle_switch(ui: &mut egui::Ui, theme: &Theme, on: &mut bool) -> Response {
+    let (rect, mut response) = ui.allocate_exact_size(Vec2::new(40.0, 24.0), Sense::click());
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+    response
+        .widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), *on, ""));
+    let t = ui.ctx().animate_bool_with_time(response.id, *on, 0.15);
+    let off_color = tint(theme.text_muted.0, 0.45);
+    let track = crate::theme::mix(off_color, theme.accent.0, t);
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(12), track);
+    let x = egui::lerp(rect.left() + 12.0..=rect.right() - 12.0, t);
+    painter.circle_filled(egui::pos2(x, rect.center().y), 9.0, Color32::WHITE);
+    if ui.is_enabled() {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

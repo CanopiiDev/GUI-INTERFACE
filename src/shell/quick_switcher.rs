@@ -2,6 +2,7 @@
 //! to any page, view or settings section.
 
 use crate::pages::{Location, Page};
+use crate::shell::settings_overlay::SettingsSection;
 use crate::shell::widgets::{kbd, tint};
 use crate::theme::apply::{icon_font, semibold};
 use crate::theme::{Theme, mix};
@@ -14,53 +15,6 @@ const WIDTH: f32 = 560.0;
 const MAX_RESULTS: usize = 8;
 /// Height of one result row.
 const ROW: f32 = 40.0;
-
-/// A section of the settings overlay.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SettingsSection {
-    Profile,
-    Appearance,
-    ThemeEditor,
-    Window,
-    Vault,
-    About,
-}
-
-impl SettingsSection {
-    /// Every section, in the order the overlay lists them.
-    pub const ALL: [SettingsSection; 6] = [
-        SettingsSection::Profile,
-        SettingsSection::Appearance,
-        SettingsSection::ThemeEditor,
-        SettingsSection::Window,
-        SettingsSection::Vault,
-        SettingsSection::About,
-    ];
-
-    /// Name shown in the overlay's list.
-    pub fn title(self) -> &'static str {
-        match self {
-            SettingsSection::Profile => "My profile",
-            SettingsSection::Appearance => "Appearance",
-            SettingsSection::ThemeEditor => "Theme editor",
-            SettingsSection::Window => "Window",
-            SettingsSection::Vault => "Vault",
-            SettingsSection::About => "About",
-        }
-    }
-
-    /// Phosphor icon for the section.
-    pub fn icon(self) -> &'static str {
-        match self {
-            SettingsSection::Profile => icon::USER_CIRCLE,
-            SettingsSection::Appearance => icon::PALETTE,
-            SettingsSection::ThemeEditor => icon::PAINT_BRUSH_BROAD,
-            SettingsSection::Window => icon::APP_WINDOW,
-            SettingsSection::Vault => icon::VAULT,
-            SettingsSection::About => icon::INFO,
-        }
-    }
-}
 
 /// What choosing an entry does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

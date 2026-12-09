@@ -10,11 +10,9 @@
 pub mod first_run;
 pub mod home;
 pub mod placeholder;
-// Settings and the profile editor are not pages any more: Task 7 of the
-// Discord-style shell plan shows them in the full-screen settings overlay.
-#[allow(dead_code)]
+// Settings and the profile editor are not pages: they are sections of the
+// settings overlay (`shell::settings_overlay`).
 pub mod profile;
-#[allow(dead_code)]
 pub mod settings;
 
 use crate::notices::Notices;
