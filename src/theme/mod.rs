@@ -4,6 +4,7 @@
 //! plus optional files it points to (background image, font). Copying the
 //! folder is all it takes to share a theme.
 
+pub mod apply;
 pub mod store;
 
 use eframe::egui::Color32;

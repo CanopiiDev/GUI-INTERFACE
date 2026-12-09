@@ -1,0 +1,180 @@
+//! Turns a [`Theme`] into egui's own style settings, and installs fonts.
+//!
+//! This is the only place that maps theme values onto egui; UI code reads
+//! colours from the theme (or from egui's style) and never hard-codes them.
+
+use crate::theme::Theme;
+use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, Stroke, TextStyle};
+use std::path::Path;
+use std::sync::Arc;
+
+/// Name of the bold-ish font family used for headings and card titles.
+pub const SEMIBOLD: &str = "semibold";
+
+/// Inter, bundled into the binary (SIL Open Font License, see assets/fonts).
+const INTER_REGULAR: &[u8] = include_bytes!("../../assets/fonts/Inter-Regular.ttf");
+const INTER_SEMIBOLD: &[u8] = include_bytes!("../../assets/fonts/Inter-SemiBold.ttf");
+
+/// Installs Inter (regular + semibold), the Phosphor icon font and, if given
+/// and readable, the theme's custom font (which then takes priority for text).
+/// Returns an error text when the custom font could not be read.
+pub fn install_fonts(ctx: &egui::Context, custom_font: Option<&Path>) -> Option<String> {
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert("inter".into(), Arc::new(egui::FontData::from_static(INTER_REGULAR)));
+    fonts.font_data.insert("inter-semibold".into(), Arc::new(egui::FontData::from_static(INTER_SEMIBOLD)));
+
+    let proportional = fonts.families.entry(FontFamily::Proportional).or_default();
+    proportional.insert(0, "inter".into());
+
+    let mut problem = None;
+    if let Some(path) = custom_font {
+        match std::fs::read(path) {
+            Ok(bytes) => {
+                fonts.font_data.insert("custom".into(), Arc::new(egui::FontData::from_owned(bytes)));
+                // Custom font first; Inter stays as fallback for missing glyphs.
+                fonts.families.entry(FontFamily::Proportional).or_default().insert(0, "custom".into());
+            }
+            Err(e) => problem = Some(format!("Couldn't load font {}: {e}", path.display())),
+        }
+    }
+
+    // Semibold family: Inter SemiBold, falling back to the regular chain.
+    let mut semibold = vec!["inter-semibold".to_string()];
+    semibold.extend(fonts.families[&FontFamily::Proportional].iter().cloned());
+    fonts.families.insert(FontFamily::Name(SEMIBOLD.into()), semibold);
+
+    // Icons: appended as a fallback so icon characters work inside any label.
+    egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
+    if let Some(list) = fonts.families.get_mut(&FontFamily::Name(SEMIBOLD.into())) {
+        list.push("phosphor".into());
+    }
+
+    ctx.set_fonts(fonts);
+    problem
+}
+
+/// A semibold font at `size` points (headings, card titles).
+pub fn semibold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(SEMIBOLD.into()))
+}
+
+/// The panel colour with the theme's opacity applied, so the background
+/// shows through sidebar and cards.
+pub fn panel_fill(theme: &Theme) -> Color32 {
+    let [r, g, b, _] = theme.panel.0.to_srgba_unmultiplied();
+    let alpha = (theme.panel_opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+    Color32::from_rgba_unmultiplied(r, g, b, alpha)
+}
+
+/// Mixes `a` towards `b` by `t` (0..1). Used to derive hover/press shades
+/// from the theme's few base colours.
+fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    let f = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Color32::from_rgba_unmultiplied(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()), f(a.a(), b.a()))
+}
+
+/// egui colours for `theme`.
+pub fn visuals_for(theme: &Theme) -> egui::Visuals {
+    let mut v = if theme.is_dark { egui::Visuals::dark() } else { egui::Visuals::light() };
+    let radius = CornerRadius::same(theme.rounding.round() as u8);
+    let panel = panel_fill(theme);
+    let text = theme.text.0;
+    let border = Stroke::new(1.0, theme.border.0);
+    // Widget backgrounds: the panel colour nudged towards the text colour.
+    let widget_bg = mix(theme.panel.0, text, 0.10);
+    let hover_bg = mix(theme.panel.0, text, 0.18);
+    let active_bg = mix(theme.panel.0, text, 0.26);
+
+    v.override_text_color = Some(text);
+    v.weak_text_color = Some(theme.text_muted.0);
+    v.hyperlink_color = theme.accent.0;
+    v.selection.bg_fill = theme.accent.0;
+    v.selection.stroke = Stroke::new(1.0, theme.accent_text.0);
+    v.panel_fill = panel;
+    v.window_fill = panel;
+    v.window_stroke = border;
+    v.window_corner_radius = radius;
+    v.menu_corner_radius = radius;
+    v.extreme_bg_color = mix(theme.panel.0, theme.background.0, 0.5);
+    v.text_edit_bg_color = Some(widget_bg);
+    v.faint_bg_color = widget_bg;
+
+    for (w, bg) in [
+        (&mut v.widgets.noninteractive, panel),
+        (&mut v.widgets.inactive, widget_bg),
+        (&mut v.widgets.hovered, hover_bg),
+        (&mut v.widgets.active, active_bg),
+        (&mut v.widgets.open, hover_bg),
+    ] {
+        w.bg_fill = bg;
+        w.weak_bg_fill = bg;
+        w.corner_radius = radius;
+        w.fg_stroke = Stroke::new(1.0, text);
+    }
+    v.widgets.noninteractive.bg_stroke = border;
+    v.widgets.inactive.bg_stroke = border;
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0, theme.accent.0);
+    v.widgets.active.bg_stroke = Stroke::new(1.0, theme.accent.0);
+    v
+}
+
+/// A full egui style (colours, text sizes, spacing) for `theme`.
+pub fn style_for(theme: &Theme) -> egui::Style {
+    let mut style = egui::Style { visuals: visuals_for(theme), ..Default::default() };
+    let size = theme.font_size;
+    style.text_styles = [
+        (TextStyle::Small, FontId::proportional(size * 0.85)),
+        (TextStyle::Body, FontId::proportional(size)),
+        (TextStyle::Button, FontId::proportional(size)),
+        (TextStyle::Monospace, FontId::monospace(size)),
+        (TextStyle::Heading, semibold(size * 1.6)),
+    ]
+    .into();
+    let gap = theme.spacing;
+    style.spacing.item_spacing = egui::vec2(gap, gap);
+    style.spacing.button_padding = egui::vec2(gap * 1.5, gap * 0.75);
+    style.spacing.interact_size.y = (size * 2.0).max(28.0);
+    style
+}
+
+/// Makes `theme` the active look for the whole app.
+pub fn apply(ctx: &egui::Context, theme: &Theme) {
+    let style = style_for(theme);
+    // Use the same style whether egui thinks it is in dark or light mode,
+    // and tell egui which one we are, so built-in widgets shade correctly.
+    ctx.set_theme(if theme.is_dark { egui::Theme::Dark } else { egui::Theme::Light });
+    ctx.all_styles_mut(|s| *s = style.clone());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::Theme;
+
+    #[test]
+    fn panel_fill_uses_opacity() {
+        let t = Theme { panel_opacity: 0.5, ..Theme::dark() };
+        let a = panel_fill(&t).a();
+        assert!((127..=129).contains(&a), "alpha was {a}");
+        assert_eq!(panel_fill(&Theme { panel_opacity: 1.0, ..Theme::dark() }).a(), 255);
+    }
+
+    #[test]
+    fn visuals_follow_theme() {
+        let light = Theme::light();
+        let v = visuals_for(&light);
+        assert!(!v.dark_mode);
+        assert_eq!(v.selection.bg_fill, light.accent.0);
+        assert_eq!(v.window_fill, panel_fill(&light));
+        assert_eq!(v.override_text_color, Some(light.text.0));
+    }
+
+    #[test]
+    fn style_uses_theme_sizes() {
+        let t = Theme { font_size: 16.0, spacing: 10.0, ..Theme::dark() };
+        let s = style_for(&t);
+        assert_eq!(s.text_styles[&egui::TextStyle::Body].size, 16.0);
+        assert_eq!(s.text_styles[&egui::TextStyle::Heading].size, 16.0 * 1.6);
+        assert_eq!(s.spacing.item_spacing, egui::vec2(10.0, 10.0));
+    }
+}
