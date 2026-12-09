@@ -21,11 +21,18 @@ const INTER_SEMIBOLD: &[u8] = include_bytes!("../../assets/fonts/Inter-SemiBold.
 
 /// Installs Inter (regular + semibold), the Phosphor icon font and, if given
 /// and readable, the theme's custom font (which then takes priority for text).
-/// Returns an error text when the custom font could not be read.
+/// Returns an error text when the custom font could not be read or is not a
+/// valid font; the app then runs without it.
 pub fn install_fonts(ctx: &egui::Context, custom_font: Option<&Path>) -> Option<String> {
     let mut problem = None;
     let custom = custom_font.and_then(|path| match std::fs::read(path) {
-        Ok(bytes) => Some(bytes),
+        Ok(bytes) => match check_font(&bytes) {
+            Ok(()) => Some(bytes),
+            Err(e) => {
+                problem = Some(format!("Couldn't use font {}: {e}", path.display()));
+                None
+            }
+        },
         Err(e) => {
             problem = Some(format!("Couldn't load font {}: {e}", path.display()));
             None
@@ -33,6 +40,15 @@ pub fn install_fonts(ctx: &egui::Context, custom_font: Option<&Path>) -> Option<
     });
     ctx.set_fonts(font_definitions(custom));
     problem
+}
+
+/// Checks that `bytes` is a font egui can use, with the same two parsers
+/// egui uses. egui panics on a font it can't parse, so this must pass
+/// before a font file from a theme is installed.
+fn check_font(bytes: &[u8]) -> Result<(), String> {
+    skrifa::FontRef::from_index(bytes, 0).map_err(|e| format!("not a TTF/OTF font ({e})"))?;
+    harfrust::Font::new(bytes.to_vec(), 0).ok_or("not a TTF/OTF font")?;
+    Ok(())
 }
 
 /// Builds the font setup: for normal text the custom font (if any), then
@@ -267,5 +283,30 @@ mod tests {
         assert_eq!(s.text_styles[&egui::TextStyle::Body].size, 16.0);
         assert_eq!(s.text_styles[&egui::TextStyle::Heading].size, 16.0 * 1.6);
         assert_eq!(s.spacing.item_spacing, egui::vec2(10.0, 10.0));
+    }
+
+    #[test]
+    fn a_broken_font_file_is_reported_and_not_installed() {
+        // egui panics on a font it can't parse, so a bad file must be caught
+        // before it gets there.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("font.ttf");
+        std::fs::write(&path, b"not a font").unwrap();
+        let ctx = egui::Context::default();
+        let problem = install_fonts(&ctx, Some(&path));
+        assert!(problem.is_some_and(|p| p.contains("font.ttf")));
+        // Drawing text must not panic.
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.label("hello");
+        });
+        output.textures_delta.clear(); // no renderer in a test
+    }
+
+    #[test]
+    fn a_real_font_file_is_accepted() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("font.ttf");
+        std::fs::write(&path, INTER_SEMIBOLD).unwrap();
+        assert_eq!(install_fonts(&egui::Context::default(), Some(&path)), None);
     }
 }

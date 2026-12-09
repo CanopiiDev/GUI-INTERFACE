@@ -11,10 +11,11 @@ use crate::shell::widgets;
 use crate::theme::Theme;
 use crate::theme::apply;
 use crate::theme::background::{Background, load_image};
+use crate::vault::{FileKey, file_key};
 use crate::workspace::Workspace;
 use eframe::egui;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 /// How long after the last change settings, theme and profile are saved.
 const AUTOSAVE_DELAY: Duration = Duration::from_millis(500);
@@ -34,11 +35,12 @@ pub struct PecchiApp {
     background: Background,
     /// The avatar picture and the (file, modified time) it was loaded from.
     avatar: Option<egui::TextureHandle>,
-    avatar_key: Option<(PathBuf, Option<SystemTime>)>,
+    avatar_key: Option<FileKey>,
     /// The theme last applied to egui, to avoid re-applying every frame.
     applied: Option<Theme>,
-    /// The custom font path fonts were last installed with.
-    font_key: Option<Option<PathBuf>>,
+    /// The custom font file (and its modified time) fonts were last
+    /// installed with.
+    font_key: Option<Option<FileKey>>,
     /// Waits for a pause in editing before saving.
     autosave: Debouncer,
     /// Window size seen last frame, saved to the app config on exit.
@@ -101,9 +103,16 @@ impl PecchiApp {
     /// Applies theme, font, background and avatar when they changed.
     fn sync_look(&mut self, ctx: &egui::Context) {
         let theme = self.theme();
-        let font = self.workspace.as_ref().and_then(Workspace::font_path);
+        // The modified time is part of the key, so a font file replaced under
+        // the same name is picked up too.
+        let font = self
+            .workspace
+            .as_ref()
+            .and_then(Workspace::font_path)
+            .map(|p| file_key(&p));
         if self.font_key.as_ref() != Some(&font) {
-            if let Some(problem) = apply::install_fonts(ctx, font.as_deref()) {
+            let path = font.as_ref().map(|(p, _)| p.as_path());
+            if let Some(problem) = apply::install_fonts(ctx, path) {
                 self.notices.push(NoticeKind::Error, problem);
             }
             self.font_key = Some(font);
@@ -123,12 +132,7 @@ impl PecchiApp {
     /// Reloads the avatar texture when the file or its contents changed.
     fn sync_avatar(&mut self, ctx: &egui::Context, path: Option<&Path>) {
         // The modified time catches a new picture saved under the same name.
-        let key = path.map(|p| {
-            (
-                p.to_path_buf(),
-                std::fs::metadata(p).and_then(|m| m.modified()).ok(),
-            )
-        });
+        let key = path.map(file_key);
         if key == self.avatar_key {
             return;
         }
@@ -315,17 +319,8 @@ impl eframe::App for PecchiApp {
         if let Some(id) = navigate {
             ws.current = id;
         }
-        for action in actions {
-            ws.apply_action(action, &mut self.notices);
-        }
-        if changed.any() {
-            ws.dirty.merge(changed);
+        if ws.end_frame(changed, actions, &mut self.notices) {
             self.autosave.mark_dirty(now);
-        }
-        // Switching theme: save edits to the old theme first.
-        if ws.settings.active_theme_id() != ws.theme_id {
-            ws.save_dirty(&mut self.notices);
-            ws.load_active_theme(&mut self.notices);
         }
         if self.autosave.take_due(now) {
             ws.save_dirty(&mut self.notices);

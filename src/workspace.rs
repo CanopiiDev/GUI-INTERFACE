@@ -7,7 +7,7 @@ use crate::profile::Profile;
 use crate::settings::{ThemeMode, VaultSettings};
 use crate::theme::Theme;
 use crate::theme::store::ThemeStore;
-use crate::vault::{Vault, load_json, save_json};
+use crate::vault::{Vault, load_json, safe_child, save_json};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -19,6 +19,10 @@ pub struct Workspace {
     pub profile: Profile,
     /// Id of the theme being shown (may differ from settings if it fell back).
     pub theme_id: String,
+    /// The theme id the settings asked for when the theme was last loaded.
+    /// A theme switch is detected by comparing against this, not against
+    /// `theme_id`, so a fallback doesn't reload the theme every frame.
+    requested_theme_id: String,
     pub theme: Theme,
     pub pages: Vec<Box<dyn Page>>,
     pub current: PageId,
@@ -52,43 +56,72 @@ impl Workspace {
             settings: settings.into_value(),
             profile: profile.into_value(),
             theme_id: String::new(),
+            requested_theme_id: String::new(),
             theme: Theme::dark(),
             pages: default_pages(),
             current: PageId::Home,
             dirty: Dirty::default(),
         };
+        if let Some(name) = ws.profile.avatar.as_deref()
+            && ws.avatar_path().is_none()
+        {
+            notices.push(
+                NoticeKind::Error,
+                format!(
+                    "Ignoring the profile picture \"{name}\": it must be a file in the .pecchi folder."
+                ),
+            );
+        }
         ws.load_active_theme(notices);
         Ok(ws)
     }
 
     /// Loads the theme the settings ask for (falling back to a built-in).
     pub fn load_active_theme(&mut self, notices: &mut Notices) {
+        self.requested_theme_id = self.settings.active_theme_id().to_string();
         let (id, theme, problem) = self
             .store
-            .resolve(self.settings.active_theme_id(), self.settings.mode);
+            .resolve(&self.requested_theme_id, self.settings.mode);
         if let Some(problem) = problem {
             notices.push(NoticeKind::Error, problem);
         }
         self.theme_id = id;
         self.theme = theme;
+        // File names in theme.json must stay inside the theme's folder.
+        let files = [
+            ("background image", self.theme.background_image.as_deref()),
+            ("font", self.theme.font.as_deref()),
+        ];
+        for (what, name) in files {
+            if let Some(name) = name
+                && self.theme_file(Some(name)).is_none()
+            {
+                notices.push(
+                    NoticeKind::Error,
+                    format!("Ignoring the theme's {what} \"{name}\": it must be a file in the theme's folder."),
+                );
+            }
+        }
+    }
+
+    /// Path of a file named in the active theme, if it is a plain file name.
+    fn theme_file(&self, name: Option<&str>) -> Option<PathBuf> {
+        safe_child(&self.store.folder(&self.theme_id), name?)
     }
 
     /// Absolute path of the active theme's background image, if it has one.
     pub fn background_path(&self) -> Option<PathBuf> {
-        let name = self.theme.background_image.as_deref()?;
-        Some(self.store.folder(&self.theme_id).join(name))
+        self.theme_file(self.theme.background_image.as_deref())
     }
 
     /// Absolute path of the avatar picture, if the profile has one.
     pub fn avatar_path(&self) -> Option<PathBuf> {
-        let name = self.profile.avatar.as_deref()?;
-        Some(self.vault.data_dir().join(name))
+        safe_child(&self.vault.data_dir(), self.profile.avatar.as_deref()?)
     }
 
     /// Absolute path of the active theme's custom font, if it has one.
     pub fn font_path(&self) -> Option<PathBuf> {
-        let name = self.theme.font.as_deref()?;
-        Some(self.store.folder(&self.theme_id).join(name))
+        self.theme_file(self.theme.font.as_deref())
     }
 
     /// Splits the workspace into the page list and the [`AppContext`] the
@@ -134,6 +167,7 @@ impl Workspace {
             ThemeMode::Light => self.settings.light_theme = id.clone(),
         }
         self.theme_id = id.clone();
+        self.requested_theme_id = id.clone();
         self.dirty.settings = true;
         self.dirty.theme = false; // just written
         notices.push(
@@ -179,6 +213,27 @@ impl Workspace {
         if let Err(e) = result {
             notices.push(NoticeKind::Error, format!("Couldn't create the theme: {e}"));
         }
+    }
+
+    /// Handles what the pages reported this frame. Returns `true` when there
+    /// is new unsaved work, so the caller restarts the autosave timer.
+    pub fn end_frame(
+        &mut self,
+        changed: Dirty,
+        actions: Vec<Action>,
+        notices: &mut Notices,
+    ) -> bool {
+        let had_actions = !actions.is_empty();
+        for action in actions {
+            self.apply_action(action, notices);
+        }
+        self.dirty.merge(changed);
+        // Switching theme: save edits to the old theme first.
+        if self.settings.active_theme_id() != self.requested_theme_id {
+            self.save_dirty(notices);
+            self.load_active_theme(notices);
+        }
+        changed.any() || (had_actions && self.dirty.any())
     }
 
     /// Writes everything marked dirty to disk. Failures become notices and
@@ -282,5 +337,75 @@ mod tests {
         // Non-built-ins can't be reset.
         ws.save_theme_as("Mine", &mut n).unwrap();
         assert!(!ws.can_reset_theme());
+    }
+
+    /// How many notices mention `text`.
+    fn count(notices: &Notices, text: &str) -> usize {
+        notices.iter().filter(|n| n.text.contains(text)).count()
+    }
+
+    #[test]
+    fn a_missing_theme_is_reported_once_not_every_frame() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut n = Notices::default();
+        let mut ws = Workspace::open(dir.path(), &mut n).unwrap();
+        ws.settings.dark_theme = "midnight".into(); // no such folder
+        ws.dirty.settings = true;
+        ws.save_dirty(&mut n);
+
+        let mut n = Notices::default();
+        let mut ws = Workspace::open(dir.path(), &mut n).unwrap();
+        assert_eq!(ws.theme_id, "dark");
+        assert_eq!(count(&n, "midnight"), 1);
+        for _ in 0..3 {
+            assert!(!ws.end_frame(Dirty::default(), Vec::new(), &mut n));
+        }
+        assert_eq!(count(&n, "midnight"), 1);
+    }
+
+    #[test]
+    fn end_frame_switches_theme_when_settings_change() {
+        let (_d, mut ws, mut n) = open();
+        ws.settings.mode = ThemeMode::Light;
+        let changed = Dirty {
+            settings: true,
+            ..Dirty::default()
+        };
+        assert!(ws.end_frame(changed, Vec::new(), &mut n));
+        assert_eq!(ws.theme_id, "light");
+    }
+
+    #[test]
+    fn actions_start_the_autosave_timer() {
+        let (_d, mut ws, mut n) = open();
+        assert!(!ws.end_frame(Dirty::default(), Vec::new(), &mut n));
+        assert!(ws.end_frame(Dirty::default(), vec![Action::ResetTheme], &mut n));
+        assert!(ws.dirty.theme);
+    }
+
+    #[test]
+    fn file_names_from_json_must_stay_inside_their_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut n = Notices::default();
+        let mut ws = Workspace::open(dir.path(), &mut n).unwrap();
+        ws.profile.avatar = Some("/home/me/Pictures/me.png".into());
+        ws.theme.font = Some("/dev/zero".into());
+        ws.theme.background_image = Some("../../secret.png".into());
+        assert_eq!(ws.avatar_path(), None);
+        assert_eq!(ws.font_path(), None);
+        assert_eq!(ws.background_path(), None);
+
+        // Saved like that and opened again: each one is reported.
+        ws.dirty = Dirty {
+            settings: false,
+            profile: true,
+            theme: true,
+        };
+        ws.save_dirty(&mut n);
+        let mut n = Notices::default();
+        Workspace::open(dir.path(), &mut n).unwrap();
+        assert_eq!(count(&n, "me.png"), 1);
+        assert_eq!(count(&n, "/dev/zero"), 1);
+        assert_eq!(count(&n, "secret.png"), 1);
     }
 }

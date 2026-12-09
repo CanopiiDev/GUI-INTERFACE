@@ -6,6 +6,7 @@ use crate::pages::{AppContext, Page, PageId};
 use crate::profile::avatar_file_name;
 use crate::shell::widgets::{avatar, card_frame};
 use crate::theme::apply::semibold;
+use crate::vault::safe_child;
 use eframe::egui::{self, RichText};
 use egui_phosphor::regular as icon;
 use std::fs;
@@ -104,7 +105,7 @@ fn choose_avatar(cx: &mut AppContext) {
                 .replace(name.clone())
                 .filter(|old| *old != name)
             {
-                let _ = fs::remove_file(cx.vault.data_dir().join(old));
+                remove_old_avatar(cx, &old);
             }
             cx.dirty.profile = true;
         }
@@ -115,10 +116,19 @@ fn choose_avatar(cx: &mut AppContext) {
     }
 }
 
+/// Deletes the previous avatar file, but only if its name (from
+/// profile.json) is a plain file name inside `.pecchi`: a hand-edited
+/// profile could point at a picture elsewhere that must not be deleted.
+fn remove_old_avatar(cx: &AppContext, old: &str) {
+    if let Some(path) = safe_child(&cx.vault.data_dir(), old) {
+        let _ = fs::remove_file(path);
+    }
+}
+
 /// Removes the avatar picture (file and reference).
 fn remove_avatar(cx: &mut AppContext) {
     if let Some(old) = cx.profile.avatar.take() {
-        let _ = fs::remove_file(cx.vault.data_dir().join(old));
+        remove_old_avatar(cx, &old);
         cx.dirty.profile = true;
     }
 }

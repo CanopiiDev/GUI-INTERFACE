@@ -3,8 +3,9 @@
 //! Images are decoded once, shrunk if huge (to keep RAM low), uploaded to
 //! the GPU as one texture, and drawn scaled to cover the window.
 
+use crate::vault::{FileKey, file_key};
 use eframe::egui::{self, Color32, ColorImage, Painter, Rect, TextureHandle, Vec2};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// Longest side, in pixels, a background is kept at. 3840 covers a 4K
 /// screen; anything larger only costs memory.
@@ -48,11 +49,12 @@ pub fn cover_rect(image: Vec2, screen: Rect) -> Rect {
 }
 
 /// Keeps the current background texture and reloads it only when the
-/// chosen file changes.
+/// chosen file, or its contents, change.
 #[derive(Default)]
 pub struct Background {
-    /// The file the texture was made from (or that failed to load).
-    key: Option<PathBuf>,
+    /// The file (and its modified time) the texture was made from, or that
+    /// failed to load.
+    key: Option<FileKey>,
     texture: Option<TextureHandle>,
 }
 
@@ -61,10 +63,11 @@ impl Background {
     /// notice) when a newly chosen image can't be loaded; the background then
     /// falls back to the theme colour.
     pub fn sync(&mut self, ctx: &egui::Context, path: Option<&Path>) -> Option<String> {
-        if self.key.as_deref() == path {
+        let key = path.map(file_key);
+        if self.key == key {
             return None;
         }
-        self.key = path.map(Path::to_path_buf);
+        self.key = key;
         self.texture = None; // frees the old image's memory right away
         let path = path?;
         match load_background(path) {
@@ -147,5 +150,29 @@ mod tests {
         let path = dir.path().join("s.png");
         image::RgbaImage::new(64, 32).save(&path).unwrap();
         assert_eq!(load_background(&path).unwrap().resolution(), [64, 32]);
+    }
+
+    #[test]
+    fn sync_reloads_when_the_file_is_replaced() {
+        // Choosing a new picture of the same type overwrites background.png
+        // in place; the texture must follow.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("background.png");
+        let ctx = egui::Context::default();
+        let mut bg = Background::default();
+        image::RgbaImage::new(2, 2).save(&path).unwrap();
+        assert_eq!(bg.sync(&ctx, Some(&path)), None);
+        assert_eq!(bg.texture.as_ref().unwrap().resolution(), [2, 2]);
+
+        image::RgbaImage::new(4, 4).save(&path).unwrap();
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(10);
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+        assert_eq!(bg.sync(&ctx, Some(&path)), None);
+        assert_eq!(bg.texture.as_ref().unwrap().resolution(), [4, 4]);
     }
 }

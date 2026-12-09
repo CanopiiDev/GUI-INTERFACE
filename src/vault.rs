@@ -13,7 +13,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// Name of the hidden settings folder inside every vault.
 pub const DATA_DIR_NAME: &str = ".pecchi";
@@ -57,6 +57,33 @@ impl Vault {
     pub fn profile_path(&self) -> PathBuf {
         self.data_dir().join("profile.json")
     }
+}
+
+/// `dir/name`, but only when `name` is a plain file or folder name (no
+/// slashes, `..`, drive letters or absolute paths), so that a value read
+/// from a JSON file can't point outside `dir`.
+pub fn safe_child(dir: &Path, name: &str) -> Option<PathBuf> {
+    // Separators of every platform are refused, because a vault can be
+    // copied between Windows, macOS and Linux.
+    if name.contains(['/', '\\', ':']) {
+        return None;
+    }
+    let mut parts = Path::new(name).components();
+    match (parts.next(), parts.next()) {
+        (Some(Component::Normal(_)), None) => Some(dir.join(name)),
+        _ => None,
+    }
+}
+
+/// Identifies a file's current contents cheaply: its path plus its last
+/// modified time. Used to reload a texture or font when the file is
+/// replaced under the same name.
+pub type FileKey = (PathBuf, Option<std::time::SystemTime>);
+
+/// The [`FileKey`] of `path` right now.
+pub fn file_key(path: &Path) -> FileKey {
+    let modified = fs::metadata(path).and_then(|m| m.modified()).ok();
+    (path.to_path_buf(), modified)
 }
 
 /// What happened when a JSON file was loaded. In every case there is a
@@ -196,5 +223,44 @@ mod tests {
         let gone = dir.path().join("gone");
         let result = save_json(&gone.join("s.json"), &Sample::default());
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn safe_child_accepts_only_plain_names() {
+        let dir = Path::new("/vault/.pecchi");
+        assert_eq!(safe_child(dir, "avatar.png"), Some(dir.join("avatar.png")));
+        assert_eq!(safe_child(dir, "my-theme"), Some(dir.join("my-theme")));
+        for bad in [
+            "",
+            ".",
+            "..",
+            "../x.png",
+            "a/b.png",
+            "/etc/passwd",
+            "C:\\x.png",
+            "a\\b",
+            "C:x",
+        ] {
+            assert_eq!(safe_child(dir, bad), None, "{bad:?} must be rejected");
+        }
+    }
+
+    #[test]
+    fn file_key_changes_when_the_file_is_rewritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f.bin");
+        fs::write(&path, b"one").unwrap();
+        let first = file_key(&path);
+        assert_eq!(first, file_key(&path));
+        fs::write(&path, b"two").unwrap();
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(10);
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+        assert_ne!(first, file_key(&path));
+        assert_eq!(file_key(&dir.path().join("missing")).1, None);
     }
 }

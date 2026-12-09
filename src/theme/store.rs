@@ -2,7 +2,7 @@
 
 use crate::settings::ThemeMode;
 use crate::theme::Theme;
-use crate::vault::{LoadOutcome, load_json, save_json};
+use crate::vault::{LoadOutcome, load_json, safe_child, save_json};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -40,6 +40,17 @@ impl ThemeStore {
     /// The folder of theme `id`.
     pub fn folder(&self, id: &str) -> PathBuf {
         self.dir.join(id)
+    }
+
+    /// The folder of theme `id`, or an error when `id` is not a plain folder
+    /// name (ids come from `settings.json`, which can be edited by hand).
+    fn checked_folder(&self, id: &str) -> io::Result<PathBuf> {
+        safe_child(&self.dir, id).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("\"{id}\" is not a valid theme folder name"),
+            )
+        })
     }
 
     /// The `themes/` folder itself (for "Open themes folder").
@@ -84,7 +95,16 @@ impl ThemeStore {
 
     /// Loads theme `id` (values clamped to safe ranges).
     pub fn load(&self, id: &str) -> LoadOutcome<Theme> {
-        match load_json::<Theme>(&self.folder(id).join(THEME_FILE)) {
+        let folder = match self.checked_folder(id) {
+            Ok(folder) => folder,
+            Err(e) => {
+                return LoadOutcome::Broken {
+                    value: Theme::dark(),
+                    error: e.to_string(),
+                };
+            }
+        };
+        match load_json::<Theme>(&folder.join(THEME_FILE)) {
             LoadOutcome::Loaded(t) => LoadOutcome::Loaded(t.clamped()),
             other => other,
         }
@@ -92,8 +112,9 @@ impl ThemeStore {
 
     /// Saves theme `id`, creating its folder if needed.
     pub fn save(&self, id: &str, theme: &Theme) -> io::Result<()> {
-        fs::create_dir_all(self.folder(id))?;
-        save_json(&self.folder(id).join(THEME_FILE), theme)
+        let folder = self.checked_folder(id)?;
+        fs::create_dir_all(&folder)?;
+        save_json(&folder.join(THEME_FILE), theme)
     }
 
     /// Loads the theme to use for `id`. If it is missing or broken, falls back
@@ -148,7 +169,15 @@ impl ThemeStore {
 
     /// Copies `src` into theme `id`'s folder as `<stem>.<ext>` (extension
     /// lower-cased) and returns that file name, for storing in `theme.json`.
-    pub fn import_file(&self, id: &str, src: &Path, stem: &str) -> io::Result<String> {
+    /// `previous` is the file it replaces, which is removed if its name
+    /// differs.
+    pub fn import_file(
+        &self,
+        id: &str,
+        src: &Path,
+        stem: &str,
+        previous: Option<&str>,
+    ) -> io::Result<String> {
         let ext = src
             .extension()
             .map(|e| e.to_string_lossy().to_lowercase())
@@ -158,18 +187,28 @@ impl ThemeStore {
         } else {
             format!("{stem}.{ext}")
         };
-        fs::create_dir_all(self.folder(id))?;
-        fs::copy(src, self.folder(id).join(&name))?;
+        let folder = self.checked_folder(id)?;
+        fs::create_dir_all(&folder)?;
+        fs::copy(src, folder.join(&name))?;
+        // The file picked before (e.g. background.png when a .jpg replaces
+        // it) is no longer used.
+        if let Some(old) = previous
+            .filter(|old| *old != name)
+            .and_then(|old| safe_child(&folder, old))
+        {
+            let _ = fs::remove_file(old);
+        }
         Ok(name)
     }
 
     /// Copies every file of theme `from` into a new folder `to`
     /// (for "Duplicate" and "Save as new theme").
     pub fn copy_theme(&self, from: &str, to: &str) -> io::Result<()> {
-        fs::create_dir_all(self.folder(to))?;
-        for entry in fs::read_dir(self.folder(from))?.flatten() {
+        let (from, to) = (self.checked_folder(from)?, self.checked_folder(to)?);
+        fs::create_dir_all(&to)?;
+        for entry in fs::read_dir(from)?.flatten() {
             if entry.path().is_file() {
-                fs::copy(entry.path(), self.folder(to).join(entry.file_name()))?;
+                fs::copy(entry.path(), to.join(entry.file_name()))?;
             }
         }
         Ok(())
@@ -278,7 +317,7 @@ mod tests {
         s.save("mine", &Theme::dark()).unwrap();
         let src = d.path().join("x.PNG");
         fs::write(&src, b"png-bytes").unwrap();
-        let name = s.import_file("mine", &src, "background").unwrap();
+        let name = s.import_file("mine", &src, "background", None).unwrap();
         assert_eq!(name, "background.png");
         assert_eq!(
             fs::read(s.folder("mine").join("background.png")).unwrap(),
@@ -292,9 +331,48 @@ mod tests {
         s.save("mine", &Theme::dark()).unwrap();
         let src = d.path().join("b.jpg");
         fs::write(&src, b"jpg").unwrap();
-        s.import_file("mine", &src, "background").unwrap();
+        s.import_file("mine", &src, "background", None).unwrap();
         s.copy_theme("mine", "copy").unwrap();
         assert!(s.folder("copy").join("background.jpg").is_file());
         assert!(s.folder("copy").join("theme.json").is_file());
+    }
+
+    #[test]
+    fn path_like_ids_are_rejected() {
+        let (dir, s) = store();
+        let outside = "../pecchi-test-outside";
+        let (id, _, problem) = s.resolve(outside, ThemeMode::Dark);
+        assert_eq!(id, "dark");
+        assert!(problem.is_some());
+        assert!(s.save(outside, &Theme::dark()).is_err());
+        assert!(s.save("/tmp/pecchi-evil", &Theme::dark()).is_err());
+        assert!(s.copy_theme("dark", outside).is_err());
+        assert!(
+            !dir.path()
+                .parent()
+                .unwrap()
+                .join("pecchi-test-outside")
+                .exists()
+        );
+    }
+
+    #[test]
+    fn import_file_removes_the_previous_file() {
+        let (dir, s) = store();
+        let png = dir.path().join("a.png");
+        let jpg = dir.path().join("b.JPG");
+        fs::write(&png, b"png").unwrap();
+        fs::write(&jpg, b"jpg").unwrap();
+        let first = s.import_file("mine", &png, "background", None).unwrap();
+        let second = s
+            .import_file("mine", &jpg, "background", Some(&first))
+            .unwrap();
+        assert_eq!(second, "background.jpg");
+        assert!(!s.folder("mine").join("background.png").exists());
+        // A previous name that isn't a plain file name is never deleted.
+        fs::write(dir.path().join("keep.txt"), b"keep").unwrap();
+        s.import_file("mine", &png, "background", Some("../keep.txt"))
+            .unwrap();
+        assert!(dir.path().join("keep.txt").exists());
     }
 }

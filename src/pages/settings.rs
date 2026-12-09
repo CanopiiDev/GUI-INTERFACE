@@ -281,7 +281,10 @@ fn file_setting(
                 .add_filter(label, extensions)
                 .pick_file()
         {
-            match cx.store.import_file(cx.theme_id, &src, stem) {
+            match cx
+                .store
+                .import_file(cx.theme_id, &src, stem, current.as_deref())
+            {
                 Ok(name) => {
                     *field(cx.theme) = Some(name);
                     changed = true;
