@@ -11,11 +11,6 @@ pub fn tint(color: Color32, alpha: f32) -> Color32 {
     Color32::from_rgba_unmultiplied(r, g, b, (alpha.clamp(0.0, 1.0) * 255.0) as u8)
 }
 
-/// Corner radius from the theme.
-pub fn radius(theme: &Theme) -> CornerRadius {
-    CornerRadius::same(theme.rounding.round() as u8)
-}
-
 /// The semi-transparent frame used for cards and the welcome bar.
 pub fn card_frame(theme: &Theme) -> egui::Frame {
     egui::Frame::new()
@@ -46,79 +41,6 @@ pub fn icon_text(icon: &str, text: &str, size: f32) -> egui::text::LayoutJob {
     job
 }
 
-/// One row in the sidebar: icon + label, highlighted when `selected`.
-pub fn nav_item(
-    ui: &mut egui::Ui,
-    theme: &Theme,
-    icon: &str,
-    label: &str,
-    selected: bool,
-) -> Response {
-    let size = Vec2::new(ui.available_width(), 40.0);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    // Tell screen readers what this is.
-    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, label));
-
-    if ui.is_rect_visible(rect) {
-        let bg = if selected {
-            tint(theme.text.0, 0.14)
-        } else if response.hovered() {
-            tint(theme.text.0, 0.07)
-        } else {
-            Color32::TRANSPARENT
-        };
-        let painter = ui.painter();
-        painter.rect_filled(rect, radius(theme), bg);
-        let color = if selected {
-            theme.text.0
-        } else {
-            theme.text_muted.0
-        };
-        let left = rect.left_center();
-        painter.text(
-            left + egui::vec2(12.0, 0.0),
-            Align2::LEFT_CENTER,
-            icon,
-            icon_font(18.0),
-            color,
-        );
-        let font = if selected {
-            semibold(theme.font_size)
-        } else {
-            FontId::proportional(theme.font_size)
-        };
-        painter.text(
-            left + egui::vec2(40.0, 0.0),
-            Align2::LEFT_CENTER,
-            label,
-            font,
-            color,
-        );
-    }
-    response.on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
-/// A round avatar placeholder showing the first letter of `name`.
-pub fn initial_avatar(ui: &mut egui::Ui, theme: &Theme, name: &str, diameter: f32) -> Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(diameter), Sense::hover());
-    let letter = name
-        .trim()
-        .chars()
-        .next()
-        .map(|c| c.to_uppercase().to_string())
-        .unwrap_or_else(|| "?".into());
-    let painter = ui.painter();
-    painter.circle_filled(rect.center(), diameter / 2.0, tint(theme.text.0, 0.25));
-    painter.text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        letter,
-        semibold(diameter * 0.45),
-        theme.text.0,
-    );
-    response
-}
-
 /// The user's avatar as a circle: the picture if there is one, otherwise
 /// the first letter of `name`.
 pub fn avatar(
@@ -128,21 +50,96 @@ pub fn avatar(
     name: &str,
     diameter: f32,
 ) -> Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(diameter), Sense::hover());
+    avatar_at(ui, rect, theme, picture, name);
+    response
+}
+
+/// Paints the avatar into `rect` (which should be square) without taking
+/// up layout space. Used where the avatar overlaps other things, like the
+/// profile card's banner.
+pub fn avatar_at(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    theme: &Theme,
+    picture: Option<&egui::TextureHandle>,
+    name: &str,
+) {
+    let diameter = rect.width();
     let Some(tex) = picture else {
-        return initial_avatar(ui, theme, name, diameter);
+        let letter = name
+            .trim()
+            .chars()
+            .next()
+            .map(|c| c.to_uppercase().to_string())
+            .unwrap_or_else(|| "?".into());
+        let painter = ui.painter();
+        painter.circle_filled(rect.center(), diameter / 2.0, tint(theme.accent.0, 0.85));
+        painter.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            letter,
+            semibold(diameter * 0.45),
+            theme.accent_text.0,
+        );
+        return;
     };
     // Crop the middle square of the picture so it is never stretched.
     let [w, h] = tex.resolution_vec2().into();
     let side = w.min(h).max(1.0);
     let (u0, v0) = ((w - side) / 2.0 / w, (h - side) / 2.0 / h);
     let uv = egui::Rect::from_min_max(egui::pos2(u0, v0), egui::pos2(1.0 - u0, 1.0 - v0));
-    ui.add(
-        egui::Image::from_texture(egui::load::SizedTexture::from_handle(tex))
-            .uv(uv)
-            .fit_to_exact_size(Vec2::splat(diameter))
-            .maintain_aspect_ratio(false)
-            .corner_radius(CornerRadius::same((diameter / 2.0).round() as u8)),
-    )
+    egui::Image::from_texture(egui::load::SizedTexture::from_handle(tex))
+        .uv(uv)
+        .maintain_aspect_ratio(false)
+        .corner_radius(CornerRadius::same((diameter / 2.0).round() as u8))
+        .paint_at(ui, rect);
+}
+
+/// One sub-view row in the sidebar column (34 px, like a Discord channel):
+/// icon and title, muted until hovered or selected.
+pub fn view_row(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    icon: &str,
+    title: &str,
+    selected: bool,
+) -> Response {
+    let size = Vec2::new(ui.available_width(), 34.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, title));
+    let hovered = response.hovered();
+    let painter = ui.painter();
+    if selected || hovered {
+        let alpha = if selected { 0.12 } else { 0.06 };
+        painter.rect_filled(rect, CornerRadius::same(4), tint(theme.text.0, alpha));
+    }
+    let color = if selected || hovered {
+        theme.text.0
+    } else {
+        theme.text_muted.0
+    };
+    let left = rect.left() + 10.0;
+    painter.text(
+        egui::pos2(left + 10.0, rect.center().y),
+        Align2::CENTER_CENTER,
+        icon,
+        icon_font(18.0),
+        color,
+    );
+    let font = if selected {
+        semibold(theme.font_size + 1.0)
+    } else {
+        FontId::proportional(theme.font_size + 1.0)
+    };
+    painter.text(
+        egui::pos2(left + 30.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        title,
+        font,
+        color,
+    );
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// Background and text of [`side_tooltip`]: a dark bubble in every theme,
@@ -154,13 +151,34 @@ const TOOLTIP_TEXT: Color32 = Color32::from_rgb(0xf2, 0xf3, 0xf5);
 /// it. Used by the rail, where egui's own tooltip (under the mouse) would
 /// cover the neighbouring buttons.
 pub fn side_tooltip(ctx: &egui::Context, anchor: egui::Rect, text: &str, theme: &Theme) {
+    bubble(ctx, anchor, text, theme, false);
+}
+
+/// The same bubble as [`side_tooltip`], centred above `anchor` with the
+/// arrow pointing down. Used by small icon buttons.
+pub fn top_tooltip(ctx: &egui::Context, anchor: egui::Rect, text: &str, theme: &Theme) {
+    bubble(ctx, anchor, text, theme, true);
+}
+
+/// Draws a tooltip bubble beside (`above == false`) or above `anchor`.
+fn bubble(ctx: &egui::Context, anchor: egui::Rect, text: &str, theme: &Theme, above: bool) {
     const ARROW: f32 = 6.0;
     let id = egui::Id::unique("side_tooltip");
-    let at = egui::pos2(anchor.right() + 8.0 + ARROW, anchor.center().y);
+    let (at, pivot) = if above {
+        (
+            egui::pos2(anchor.center().x, anchor.top() - 6.0 - ARROW),
+            Align2::CENTER_BOTTOM,
+        )
+    } else {
+        (
+            egui::pos2(anchor.right() + 8.0 + ARROW, anchor.center().y),
+            Align2::LEFT_CENTER,
+        )
+    };
     let area = egui::Area::new(id)
         .order(egui::Order::Tooltip)
         .fixed_pos(at)
-        .pivot(Align2::LEFT_CENTER)
+        .pivot(pivot)
         .interactable(false)
         .show(ctx, |ui| {
             egui::Frame::new()
@@ -181,15 +199,26 @@ pub fn side_tooltip(ctx: &egui::Context, anchor: egui::Rect, text: &str, theme: 
                     );
                 });
         });
-    // The arrow: a small triangle on the bubble's left edge.
-    let left = area.response.rect.left_center();
-    let painter = ctx.layer_painter(area.response.layer_id);
-    painter.add(egui::Shape::convex_polygon(
+    // The arrow: a small triangle on the edge that faces `anchor`.
+    let rect = area.response.rect;
+    let points = if above {
+        let tip = rect.center_bottom();
+        vec![
+            tip + egui::vec2(-ARROW, 0.0),
+            tip + egui::vec2(ARROW, 0.0),
+            tip + egui::vec2(0.0, ARROW),
+        ]
+    } else {
+        let left = rect.left_center();
         vec![
             left + egui::vec2(0.0, -ARROW),
             left + egui::vec2(-ARROW, 0.0),
             left + egui::vec2(0.0, ARROW),
-        ],
+        ]
+    };
+    let painter = ctx.layer_painter(area.response.layer_id);
+    painter.add(egui::Shape::convex_polygon(
+        points,
         TOOLTIP_FILL,
         Stroke::NONE,
     ));

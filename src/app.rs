@@ -6,13 +6,15 @@ use crate::debounce::Debouncer;
 use crate::notices::{NoticeKind, Notices};
 use crate::pages::first_run::FirstRun;
 use crate::pages::{Dirty, Location, PageId, home};
+use crate::shell::profile_card::ProfileCard;
 use crate::shell::rail::{self, RAIL_WIDTH};
 use crate::shell::sidebar::{self, SIDEBAR_WIDTH};
 use crate::shell::title_bar::{self, TITLE_BAR_HEIGHT};
+use crate::shell::user_panel::{self, USER_PANEL_HEIGHT};
 use crate::shell::widgets;
-use crate::theme::Theme;
 use crate::theme::apply;
 use crate::theme::background::{Background, load_image};
+use crate::theme::{self, Theme};
 use crate::vault::{FileKey, file_key};
 use crate::workspace::Workspace;
 use eframe::egui;
@@ -53,6 +55,11 @@ pub struct PecchiApp {
     /// Minimise on the first frame (started at login with "Start
     /// minimised" on). egui 0.38 has no builder option for this.
     pending_minimize: bool,
+    /// The mini profile card above the user panel.
+    profile_card: ProfileCard,
+    /// Where the user panel's avatar button was drawn last frame (the
+    /// profile card opens above it).
+    user_area: egui::Rect,
 }
 
 impl PecchiApp {
@@ -102,6 +109,8 @@ impl PecchiApp {
             decorations_applied,
             pending_minimize,
             window_size: None,
+            profile_card: ProfileCard::default(),
+            user_area: egui::Rect::NOTHING,
         }
     }
 
@@ -309,20 +318,41 @@ impl eframe::App for PecchiApp {
         egui::Panel::left("rail")
             .exact_size(RAIL_WIDTH)
             .resizable(false)
+            .show_separator_line(false)
             .frame(egui::Frame::new().fill(ws.theme.rail_color()))
             .show(ui, |ui| {
                 go_page = rail::show(ui, &ws.theme, &ws.pages, current.page);
             });
+        let mut panel_event = user_panel::UserPanelEvent::default();
         if let Some(page) = ws.pages.iter().find(|p| p.id() == current.page) {
+            let sidebar_fill =
+                apply::with_opacity(ws.theme.sidebar_color(), ws.theme.panel_opacity);
             egui::Panel::left("sidebar")
                 .exact_size(SIDEBAR_WIDTH)
                 .resizable(false)
-                .frame(
-                    egui::Frame::new()
-                        .fill(ws.theme.sidebar_color())
-                        .inner_margin(egui::Margin::symmetric(8, 12)),
-                )
+                .show_separator_line(false)
+                .frame(egui::Frame::new().fill(sidebar_fill))
                 .show(ui, |ui| {
+                    // The user panel is pinned to the bottom, a shade darker.
+                    egui::Panel::bottom("user_panel")
+                        .exact_size(USER_PANEL_HEIGHT)
+                        .resizable(false)
+                        .show_separator_line(false)
+                        .frame(egui::Frame::new().fill(theme::mix(
+                            ws.theme.sidebar_color(),
+                            ws.theme.rail_color(),
+                            0.6,
+                        )))
+                        .show(ui, |ui| {
+                            panel_event = user_panel::show(
+                                ui,
+                                &ws.theme,
+                                &ws.profile,
+                                self.avatar.as_ref(),
+                                ws.settings.mode,
+                                &mut self.user_area,
+                            );
+                        });
                     if let Some(view) = sidebar::show(ui, &ws.theme, page.as_ref(), current.view) {
                         navigate = Some(Location {
                             page: current.page,
@@ -331,6 +361,21 @@ impl eframe::App for PecchiApp {
                     }
                 });
         }
+        if panel_event.open_card {
+            self.profile_card.open = !self.profile_card.open;
+        }
+        if panel_event.toggle_mode {
+            ws.settings.mode = ws.settings.mode.toggled();
+            changed.settings = true;
+        }
+        // Settings and "Edit profile" open the settings overlay (Task 7).
+        let _edit_profile = self.profile_card.show(
+            &ctx,
+            &ws.theme,
+            &ws.profile,
+            self.avatar.as_ref(),
+            self.user_area,
+        );
 
         // 4. The current view. The panel itself is transparent so the
         //    background shows around the cards.
