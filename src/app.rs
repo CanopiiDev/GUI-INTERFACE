@@ -2,8 +2,9 @@
 //! background, sidebar and the current page every frame.
 
 use crate::app_config::AppConfig;
+use crate::debounce::Debouncer;
 use crate::notices::{NoticeKind, Notices};
-use crate::pages::{PageId, home};
+use crate::pages::{Dirty, PageId, home};
 use crate::shell::sidebar::{self, SIDEBAR_WIDTH};
 use crate::shell::widgets;
 use crate::theme::Theme;
@@ -12,7 +13,10 @@ use crate::theme::background::Background;
 use crate::workspace::Workspace;
 use eframe::egui;
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+/// How long after the last change settings, theme and profile are saved.
+const AUTOSAVE_DELAY: Duration = Duration::from_millis(500);
 
 /// Holds all of Pecchi's runtime state and draws one frame at a time.
 pub struct PecchiApp {
@@ -27,6 +31,10 @@ pub struct PecchiApp {
     applied: Option<Theme>,
     /// The custom font path fonts were last installed with.
     font_key: Option<Option<PathBuf>>,
+    /// Waits for a pause in editing before saving.
+    autosave: Debouncer,
+    /// Window size seen last frame, saved to the app config on exit.
+    window_size: Option<[f32; 2]>,
 }
 
 impl PecchiApp {
@@ -64,6 +72,20 @@ impl PecchiApp {
             background: Background::default(),
             applied: None,
             font_key: None,
+            autosave: Debouncer::new(AUTOSAVE_DELAY),
+            window_size: None,
+        }
+    }
+
+    /// Saves the app config (last vault, window size) to the OS config folder.
+    fn save_app_config(&mut self) {
+        let Some(dir) = &self.config_dir else { return };
+        self.config.last_vault = self.workspace.as_ref().map(|ws| ws.vault.root().to_path_buf());
+        if self.window_size.is_some() {
+            self.config.window_size = self.window_size;
+        }
+        if let Err(e) = self.config.save_to(dir) {
+            self.notices.push(NoticeKind::Error, format!("Couldn't save app config: {e}"));
         }
     }
 
@@ -112,12 +134,14 @@ impl eframe::App for PecchiApp {
 
         // 2. Sidebar, slightly more opaque than cards so text stays readable.
         let mut navigate = None;
+        let mut changed = Dirty::default();
+        let mut actions = Vec::new();
         let sidebar_theme = egui::Frame::new()
             .fill(widgets::tint(ws.theme.panel.0, (ws.theme.panel_opacity + 0.08).min(1.0)))
             .stroke(egui::Stroke::new(1.0, ws.theme.border.0))
             .inner_margin(12.0);
         {
-            let (pages, current, mut cx) = ws.parts(&mut self.notices, &mut navigate);
+            let (pages, current, mut cx) = ws.parts(&mut self.notices, &mut navigate, &mut changed, &mut actions);
             egui::Panel::left("sidebar")
                 .exact_size(SIDEBAR_WIDTH)
                 .resizable(false)
@@ -129,7 +153,7 @@ impl eframe::App for PecchiApp {
         //    background shows around the cards.
         let margin = ws.theme.spacing * 3.0;
         {
-            let (pages, current, mut cx) = ws.parts(&mut self.notices, &mut navigate);
+            let (pages, current, mut cx) = ws.parts(&mut self.notices, &mut navigate, &mut changed, &mut actions);
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE.inner_margin(margin))
                 .show(ui, |ui| {
@@ -149,11 +173,37 @@ impl eframe::App for PecchiApp {
         }
 
         // 4. React to what happened this frame.
+        let now = Instant::now();
         if let Some(id) = navigate {
             ws.current = id;
         }
+        for action in actions {
+            ws.apply_action(action, &mut self.notices);
+        }
+        if changed.any() {
+            ws.dirty.merge(changed);
+            self.autosave.mark_dirty(now);
+        }
+        // Switching theme: save edits to the old theme first.
         if ws.settings.active_theme_id() != ws.theme_id {
+            ws.save_dirty(&mut self.notices);
             ws.load_active_theme(&mut self.notices);
         }
+        if self.autosave.take_due(now) {
+            ws.save_dirty(&mut self.notices);
+        }
+        if let Some(wait) = self.autosave.remaining(now) {
+            ctx.request_repaint_after(wait);
+        }
+        self.window_size = ctx.input(|i| i.viewport().inner_rect).map(|r| [r.width(), r.height()]);
+    }
+
+    /// Saves anything not yet saved before the window closes.
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.autosave.flush();
+        if let Some(ws) = &mut self.workspace {
+            ws.save_dirty(&mut self.notices);
+        }
+        self.save_app_config();
     }
 }

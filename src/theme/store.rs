@@ -10,6 +10,12 @@ use std::path::{Path, PathBuf};
 /// File name of the theme description inside each theme folder.
 const THEME_FILE: &str = "theme.json";
 
+/// Whether `id` is one of the built-in themes (`dark`, `light`), which
+/// "Reset to default" applies to.
+pub fn is_builtin(id: &str) -> bool {
+    matches!(id, "dark" | "light")
+}
+
 /// One row of the theme picker.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ThemeEntry {

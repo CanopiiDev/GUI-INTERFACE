@@ -105,7 +105,9 @@ pub fn visuals_for(theme: &Theme) -> egui::Visuals {
     let hover_bg = mix(theme.panel.0, text, 0.18);
     let active_bg = mix(theme.panel.0, text, 0.26);
 
-    v.override_text_color = Some(text);
+    // No global text override: labels use widgets.*.fg_stroke (set below),
+    // and selected items use selection.stroke (text on accent).
+    v.override_text_color = None;
     v.weak_text_color = Some(theme.text_muted.0);
     v.hyperlink_color = theme.accent.0;
     v.selection.bg_fill = theme.accent.0;
@@ -202,7 +204,11 @@ mod tests {
         assert!(!v.dark_mode);
         assert_eq!(v.selection.bg_fill, light.accent.0);
         assert_eq!(v.window_fill, panel_fill(&light));
-        assert_eq!(v.override_text_color, Some(light.text.0));
+        // Text colour comes from the widget styles, not a global override,
+        // so selected items can use "text on accent" instead.
+        assert_eq!(v.override_text_color, None);
+        assert_eq!(v.widgets.noninteractive.fg_stroke.color, light.text.0);
+        assert_eq!(v.selection.stroke.color, light.accent_text.0);
     }
 
     #[test]

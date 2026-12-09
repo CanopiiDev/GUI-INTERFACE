@@ -6,6 +6,7 @@
 
 pub mod home;
 pub mod placeholder;
+pub mod settings;
 
 use crate::notices::Notices;
 use crate::profile::Profile;
@@ -43,6 +44,25 @@ impl Dirty {
     pub fn any(&self) -> bool {
         self.settings || self.profile || self.theme
     }
+
+    /// Adds the flags set in `other`.
+    pub fn merge(&mut self, other: Dirty) {
+        self.settings |= other.settings;
+        self.profile |= other.profile;
+        self.theme |= other.theme;
+    }
+}
+
+/// Something a page asks the app to do that needs more than the page can
+/// reach (e.g. switching the active theme). Carried out after the frame.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Action {
+    /// Save the current theme as a new theme with this name and use it.
+    SaveThemeAs(String),
+    /// Same as `SaveThemeAs("<name> copy")`.
+    DuplicateTheme,
+    /// Put a built-in theme back to its original values.
+    ResetTheme,
 }
 
 /// Everything a page may read or change. Handed to every page each frame.
@@ -65,6 +85,8 @@ pub struct AppContext<'a> {
     pub navigate: &'a mut Option<PageId>,
     /// Mark what changed, so it gets saved.
     pub dirty: &'a mut Dirty,
+    /// Requests for the app, carried out after this frame.
+    pub actions: &'a mut Vec<Action>,
 }
 
 /// One section of the app.
@@ -117,7 +139,7 @@ pub fn default_pages() -> Vec<Box<dyn Page>> {
             .with_card(4, "Skin library", "No skins yet. The skin editor and 3D library are coming soon.")),
         Box::new(P::new(PageId::Send, "Send", icon::PAPER_PLANE_TILT)
             .with_card(2, "PCs on this network", "Sending files between your PCs is coming soon.")),
-        Box::new(P::new(PageId::Settings, "Settings & themes", icon::GEAR).hidden_from_sidebar()),
+        Box::new(settings::SettingsPage::default()),
         Box::new(P::new(PageId::Profile, "Profile", icon::USER_CIRCLE).hidden_from_sidebar()),
     ]
 }

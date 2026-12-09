@@ -2,9 +2,9 @@
 //! profile, active theme and the pages.
 
 use crate::notices::{NoticeKind, Notices};
-use crate::pages::{AppContext, Dirty, Page, PageId, default_pages};
+use crate::pages::{Action, AppContext, Dirty, Page, PageId, default_pages};
 use crate::profile::Profile;
-use crate::settings::VaultSettings;
+use crate::settings::{ThemeMode, VaultSettings};
 use crate::theme::Theme;
 use crate::theme::store::ThemeStore;
 use crate::vault::{Vault, load_json, save_json};
@@ -79,10 +79,16 @@ impl Workspace {
 
     /// Splits the workspace into the page list and the [`AppContext`] the
     /// pages receive, so both can be used at the same time.
+    ///
+    /// `changed` collects what pages changed during this frame (the app then
+    /// adds it to [`Workspace::dirty`] and restarts the autosave timer);
+    /// `actions` collects requests the app carries out after the frame.
     pub fn parts<'a>(
         &'a mut self,
         notices: &'a mut Notices,
         navigate: &'a mut Option<PageId>,
+        changed: &'a mut Dirty,
+        actions: &'a mut Vec<Action>,
     ) -> (&'a mut Vec<Box<dyn Page>>, PageId, AppContext<'a>) {
         let cx = AppContext {
             vault: &self.vault,
@@ -93,9 +99,67 @@ impl Workspace {
             profile: &mut self.profile,
             notices,
             navigate,
-            dirty: &mut self.dirty,
+            dirty: changed,
+            actions,
         };
         (&mut self.pages, self.current, cx)
+    }
+
+    /// Saves the current theme (with its edits) as a new theme called
+    /// `name`, copying its files (background, font), and selects it for the
+    /// current mode. Returns the new theme's id.
+    pub fn save_theme_as(&mut self, name: &str, notices: &mut Notices) -> io::Result<String> {
+        let id = self.store.unique_id(name);
+        self.store.copy_theme(&self.theme_id, &id)?;
+        self.theme.name = name.trim().to_string();
+        self.store.save(&id, &self.theme)?;
+        match self.settings.mode {
+            ThemeMode::Dark => self.settings.dark_theme = id.clone(),
+            ThemeMode::Light => self.settings.light_theme = id.clone(),
+        }
+        self.theme_id = id.clone();
+        self.dirty.settings = true;
+        self.dirty.theme = false; // just written
+        notices.push(NoticeKind::Info, format!("Saved theme \"{}\"", self.theme.name));
+        Ok(id)
+    }
+
+    /// Whether the current theme is a built-in one that "Reset to default" applies to.
+    pub fn can_reset_theme(&self) -> bool {
+        crate::theme::store::is_builtin(&self.theme_id)
+    }
+
+    /// Puts a built-in theme back to its original values. Does nothing for
+    /// other themes.
+    pub fn reset_theme(&mut self) {
+        if !self.can_reset_theme() {
+            return;
+        }
+        let fresh = match self.theme_id.as_str() {
+            "dark" => Theme::dark(),
+            "light" => Theme::light(),
+            _ => return,
+        };
+        self.theme = fresh;
+        self.dirty.theme = true;
+    }
+
+    /// Carries out something a page asked for (see [`Action`]).
+    pub fn apply_action(&mut self, action: Action, notices: &mut Notices) {
+        let result = match action {
+            Action::SaveThemeAs(name) => self.save_theme_as(&name, notices).map(|_| ()),
+            Action::DuplicateTheme => {
+                let name = format!("{} copy", self.theme.name);
+                self.save_theme_as(&name, notices).map(|_| ())
+            }
+            Action::ResetTheme => {
+                self.reset_theme();
+                Ok(())
+            }
+        };
+        if let Err(e) = result {
+            notices.push(NoticeKind::Error, format!("Couldn't create the theme: {e}"));
+        }
     }
 
     /// Writes everything marked dirty to disk. Failures become notices and
@@ -119,5 +183,73 @@ impl Workspace {
                 Err(e) => notices.push(NoticeKind::Error, format!("Couldn't save theme: {e}")),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn open() -> (tempfile::TempDir, Workspace, Notices) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut notices = Notices::default();
+        let ws = Workspace::open(dir.path(), &mut notices).unwrap();
+        (dir, ws, notices)
+    }
+
+    #[test]
+    fn save_dirty_writes_and_clears() {
+        let (_d, mut ws, mut n) = open();
+        ws.theme.accent = crate::theme::HexColor::parse("#ff0000").unwrap();
+        ws.profile.name = "Me".into();
+        ws.dirty = Dirty { settings: true, profile: true, theme: true };
+        ws.save_dirty(&mut n);
+        assert!(!ws.dirty.any());
+        assert_eq!(ws.store.load("dark").into_value().accent.to_hex(), "#ff0000");
+        assert_eq!(load_json::<Profile>(&ws.vault.profile_path()).into_value().name, "Me");
+    }
+
+    #[test]
+    fn save_dirty_failure_keeps_flag_and_notices() {
+        let (dir, mut ws, mut n) = open();
+        std::fs::remove_dir_all(dir.path().join(".pecchi")).unwrap();
+        ws.dirty.profile = true;
+        ws.save_dirty(&mut n);
+        assert!(ws.dirty.profile);
+        assert!(n.iter().any(|x| x.text.contains("Couldn't save profile")));
+    }
+
+    #[test]
+    fn save_theme_as_creates_folder_and_selects_it() {
+        let (_d, mut ws, mut n) = open();
+        let id = ws.save_theme_as("Night Owl", &mut n).unwrap();
+        assert_eq!(id, "night-owl");
+        assert_eq!(ws.store.load("night-owl").into_value().name, "Night Owl");
+        assert_eq!(ws.settings.dark_theme, "night-owl");
+        assert_eq!(ws.theme_id, "night-owl");
+        assert!(ws.dirty.settings);
+    }
+
+    #[test]
+    fn save_theme_as_in_light_mode_sets_light_theme() {
+        let (_d, mut ws, mut n) = open();
+        ws.settings.mode = ThemeMode::Light;
+        ws.load_active_theme(&mut n);
+        ws.save_theme_as("Paper", &mut n).unwrap();
+        assert_eq!(ws.settings.light_theme, "paper");
+        assert_eq!(ws.settings.dark_theme, "dark");
+        assert!(!ws.store.load("paper").into_value().is_dark);
+    }
+
+    #[test]
+    fn reset_builtin_restores_defaults() {
+        let (_d, mut ws, mut n) = open();
+        ws.theme.rounding = 0.0;
+        ws.reset_theme();
+        assert_eq!(ws.theme, Theme::dark());
+        assert!(ws.dirty.theme);
+        // Non-built-ins can't be reset.
+        ws.save_theme_as("Mine", &mut n).unwrap();
+        assert!(!ws.can_reset_theme());
     }
 }
