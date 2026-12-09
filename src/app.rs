@@ -6,6 +6,7 @@ use crate::debounce::Debouncer;
 use crate::notices::{NoticeKind, Notices};
 use crate::pages::first_run::FirstRun;
 use crate::pages::{Dirty, Location, PageId, home};
+use crate::shell::header;
 use crate::shell::profile_card::ProfileCard;
 use crate::shell::rail::{self, RAIL_WIDTH};
 use crate::shell::sidebar::{self, SIDEBAR_WIDTH};
@@ -377,9 +378,9 @@ impl eframe::App for PecchiApp {
             self.user_area,
         );
 
-        // 4. The current view. The panel itself is transparent so the
-        //    background shows around the cards.
-        let margin = ws.theme.spacing * 3.0;
+        // 4. The current view: header on top, then the content, scrolling.
+        let main_fill = apply::with_opacity(ws.theme.main_color(), ws.theme.panel_opacity);
+        let mut _search_clicked = false;
         {
             let (pages, current, mut cx) = ws.parts(
                 &mut self.notices,
@@ -389,24 +390,27 @@ impl eframe::App for PecchiApp {
                 self.avatar.as_ref(),
             );
             egui::CentralPanel::default()
-                .frame(egui::Frame::NONE.inner_margin(margin))
+                .frame(egui::Frame::new().fill(main_fill))
                 .show(ui, |ui| {
+                    if let Some(page) = pages.iter().find(|p| p.id() == current.page)
+                        && let Some(view) = page.views().get(current.view)
+                    {
+                        _search_clicked =
+                            header::show(ui, cx.theme, view.icon, view.title, view.topic);
+                    }
                     egui::ScrollArea::vertical()
                         .auto_shrink(false)
                         .show(ui, |ui| {
-                            if current == Location::page(PageId::Home) {
-                                // The Overview first draws the welcome bar,
-                                // then every other page's dashboard card.
-                                let (home_page, others) =
-                                    pages.split_first_mut().expect("Home page");
-                                home_page.ui(ui, &mut cx, 0);
-                                ui.add_space(cx.theme.spacing * 2.0);
-                                home::cards(ui, &mut cx, others);
-                            } else if let Some(page) =
-                                pages.iter_mut().find(|p| p.id() == current.page)
-                            {
-                                page.ui(ui, &mut cx, current.view);
-                            }
+                            egui::Frame::new().inner_margin(24.0).show(ui, |ui| {
+                                if current == Location::page(PageId::Home) {
+                                    // The Overview shows every other page too.
+                                    home::overview(ui, &mut cx, &pages[1..]);
+                                } else if let Some(page) =
+                                    pages.iter_mut().find(|p| p.id() == current.page)
+                                {
+                                    page.ui(ui, &mut cx, current.view);
+                                }
+                            });
                         });
                 });
         }

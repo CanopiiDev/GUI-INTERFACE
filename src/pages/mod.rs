@@ -141,24 +141,6 @@ pub trait Page {
     }
     /// Draws the content of sub-view `view` (an index into [`Page::views`]).
     fn ui(&mut self, ui: &mut egui::Ui, cx: &mut AppContext, view: usize);
-    /// Position of this page's card on the Home dashboard, or `None` for no card.
-    fn home_card_rank(&self) -> Option<u32> {
-        None
-    }
-    /// Draws this page's Home dashboard card (only called when
-    /// [`Page::home_card_rank`] is `Some`).
-    fn home_card(&mut self, _ui: &mut egui::Ui, _cx: &mut AppContext) {}
-}
-
-/// Indices into `pages` of the pages that have a Home card, in card order.
-pub fn home_card_order(pages: &[Box<dyn Page>]) -> Vec<usize> {
-    let mut ranked: Vec<(u32, usize)> = pages
-        .iter()
-        .enumerate()
-        .filter_map(|(i, p)| p.home_card_rank().map(|r| (r, i)))
-        .collect();
-    ranked.sort();
-    ranked.into_iter().map(|(_, i)| i).collect()
 }
 
 /// Drive's sub-views.
@@ -260,77 +242,42 @@ const SEND_VIEWS: [View; 3] = [
 pub fn default_pages() -> Vec<Box<dyn Page>> {
     use placeholder::PlaceholderPage as P;
     vec![
-        Box::new(home::HomePage::default()),
-        Box::new(
-            P::new(
-                PageId::Drive,
-                "Drive",
-                icon::FILE_TEXT,
-                "Documents, spreadsheets and linked notes.",
-                &DRIVE_VIEWS,
-            )
-            .with_card(
-                0,
-                "Recent files",
-                "Nothing here yet. Your documents, spreadsheets and linked notes will show up here.",
-            ),
-        ),
-        Box::new(
-            P::new(
-                PageId::Characters,
-                "Characters",
-                icon::USER,
-                "A wiki for your characters.",
-                &CHARACTER_VIEWS,
-            )
-            .with_card(
-                1,
-                "Characters",
-                "No characters yet. Your own wiki of characters is coming soon.",
-            ),
-        ),
-        Box::new(
-            P::new(
-                PageId::Images,
-                "Images",
-                icon::IMAGE,
-                "Your picture library and Minecraft screenshots.",
-                &IMAGE_VIEWS,
-            )
-            .with_card(
-                3,
-                "New screenshots",
-                "No screenshots yet. Minecraft screenshots (Lunar Client and others) will appear here.",
-            ),
-        ),
-        Box::new(
-            P::new(
-                PageId::Skins,
-                "Skins",
-                icon::CUBE,
-                "Minecraft skin library and editor.",
-                &SKIN_VIEWS,
-            )
-            .with_card(
-                4,
-                "Skin library",
-                "No skins yet. The skin editor and 3D library are coming soon.",
-            ),
-        ),
-        Box::new(
-            P::new(
-                PageId::Send,
-                "Send",
-                icon::PAPER_PLANE_TILT,
-                "Send files between your PCs over the local network.",
-                &SEND_VIEWS,
-            )
-            .with_card(
-                2,
-                "PCs on this network",
-                "Sending files between your PCs is coming soon.",
-            ),
-        ),
+        Box::new(home::HomePage),
+        Box::new(P::new(
+            PageId::Drive,
+            "Drive",
+            icon::FILE_TEXT,
+            "Documents, spreadsheets and linked notes.",
+            &DRIVE_VIEWS,
+        )),
+        Box::new(P::new(
+            PageId::Characters,
+            "Characters",
+            icon::USER,
+            "A wiki for your characters.",
+            &CHARACTER_VIEWS,
+        )),
+        Box::new(P::new(
+            PageId::Images,
+            "Images",
+            icon::IMAGE,
+            "Your picture library and Minecraft screenshots.",
+            &IMAGE_VIEWS,
+        )),
+        Box::new(P::new(
+            PageId::Skins,
+            "Skins",
+            icon::CUBE,
+            "Minecraft skin library and editor.",
+            &SKIN_VIEWS,
+        )),
+        Box::new(P::new(
+            PageId::Send,
+            "Send",
+            icon::PAPER_PLANE_TILT,
+            "Send files between your PCs over the local network.",
+            &SEND_VIEWS,
+        )),
     ]
 }
 
@@ -376,24 +323,5 @@ mod tests {
                 assert!(!view.title.is_empty() && !view.topic.is_empty());
             }
         }
-    }
-
-    #[test]
-    fn home_cards_in_mockup_order() {
-        let pages = default_pages();
-        let ids: Vec<PageId> = home_card_order(&pages)
-            .into_iter()
-            .map(|i| pages[i].id())
-            .collect();
-        assert_eq!(
-            ids,
-            [
-                PageId::Drive,
-                PageId::Characters,
-                PageId::Send,
-                PageId::Images,
-                PageId::Skins
-            ]
-        );
     }
 }

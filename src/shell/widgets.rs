@@ -224,6 +224,109 @@ fn bubble(ctx: &egui::Context, anchor: egui::Rect, text: &str, theme: &Theme, ab
     ));
 }
 
+/// Font of the key caps.
+fn kbd_font(theme: &Theme) -> FontId {
+    FontId::proportional(theme.font_size - 3.0)
+}
+
+/// Width of the key cap for `key`.
+fn kbd_width(painter: &egui::Painter, theme: &Theme, key: &str) -> f32 {
+    let galley = painter.layout_no_wrap(key.to_string(), kbd_font(theme), theme.text_muted.0);
+    (galley.size().x + 10.0).max(18.0)
+}
+
+/// Paints a key cap whose right edge is centred on `right` (for rows of
+/// caps laid out right to left). Returns its rectangle.
+pub fn paint_kbd(
+    painter: &egui::Painter,
+    theme: &Theme,
+    key: &str,
+    right: egui::Pos2,
+) -> egui::Rect {
+    let width = kbd_width(painter, theme, key);
+    let rect = egui::Rect::from_min_max(
+        egui::pos2(right.x - width, right.y - 9.0),
+        egui::pos2(right.x, right.y + 9.0),
+    );
+    painter.rect_filled(rect, CornerRadius::same(4), tint(theme.text.0, 0.08));
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(4),
+        Stroke::new(1.0, tint(theme.text.0, 0.12)),
+        egui::StrokeKind::Inside,
+    );
+    let galley = painter.layout_no_wrap(key.to_string(), kbd_font(theme), theme.text_muted.0);
+    painter.galley(
+        rect.center() - galley.size() / 2.0,
+        galley,
+        theme.text_muted.0,
+    );
+    rect
+}
+
+/// A rounded square with a soft accent tint and `icon` in the accent
+/// colour, used on cards and tiles.
+pub fn icon_chip(ui: &mut egui::Ui, theme: &Theme, icon: &str, size: f32) -> Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(
+        rect,
+        CornerRadius::same((size * 0.28).round() as u8),
+        tint(theme.accent.0, 0.16),
+    );
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        icon,
+        icon_font(size * 0.55),
+        theme.accent.0,
+    );
+    response
+}
+
+/// The "nothing here yet" picture for a view: a big soft circle with the
+/// icon and a few decorative dots, a title, a line of text and a disabled
+/// "Coming soon" button.
+pub fn empty_state(ui: &mut egui::Ui, theme: &Theme, icon: &str, title: &str, text: &str) {
+    ui.vertical_centered(|ui| {
+        ui.add_space(48.0);
+        let (rect, _) = ui.allocate_exact_size(Vec2::splat(120.0), Sense::hover());
+        let painter = ui.painter();
+        let c = rect.center();
+        painter.circle_filled(c, 60.0, tint(theme.accent.0, 0.10));
+        painter.circle_filled(c, 44.0, tint(theme.accent.0, 0.10));
+        // Three small dots around the circle, for a bit of life.
+        for (offset, r, alpha) in [
+            (Vec2::new(58.0, -40.0), 5.0, 0.55),
+            (Vec2::new(-62.0, 22.0), 4.0, 0.35),
+            (Vec2::new(40.0, 56.0), 3.0, 0.45),
+        ] {
+            painter.circle_filled(c + offset, r, tint(theme.accent.0, alpha));
+        }
+        painter.text(
+            c,
+            Align2::CENTER_CENTER,
+            icon,
+            icon_font(48.0),
+            theme.accent.0,
+        );
+        ui.add_space(20.0);
+        ui.label(egui::RichText::new(title).font(semibold(20.0)));
+        ui.add_space(4.0);
+        ui.set_max_width(420.0);
+        ui.label(egui::RichText::new(text).color(theme.text_muted.0));
+        ui.add_space(16.0);
+        ui.add_enabled(
+            false,
+            egui::Button::new(icon_text(
+                egui_phosphor::regular::LOCK_SIMPLE,
+                "Coming soon",
+                theme.font_size,
+            )),
+        );
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
