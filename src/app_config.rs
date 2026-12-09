@@ -17,6 +17,11 @@ pub struct AppConfig {
     pub last_vault: Option<PathBuf>,
     /// Window size (logical points) when the app was last closed.
     pub window_size: Option<[f32; 2]>,
+    /// Use the operating system's window frame instead of Pecchi's own
+    /// title bar (a fallback in case the custom one misbehaves somewhere).
+    pub system_title_bar: bool,
+    /// When Pecchi was started by the computer at login, start minimised.
+    pub start_minimized: bool,
 }
 
 impl AppConfig {
@@ -30,6 +35,15 @@ impl AppConfig {
     /// exists. `None` means "show the first-run screen".
     pub fn vault_to_open(&self) -> Option<&Path> {
         self.last_vault.as_deref().filter(|p| p.is_dir())
+    }
+
+    /// The command-line flag the autostart entry passes, so Pecchi can tell
+    /// a start at login from one by hand.
+    pub const AUTOSTART_FLAG: &'static str = "--autostart";
+
+    /// Whether these command-line `args` mean "started at login".
+    pub fn launched_at_login(args: &[String]) -> bool {
+        args.iter().any(|a| a == Self::AUTOSTART_FLAG)
     }
 
     /// Loads `app.json` from `dir`.
@@ -55,6 +69,7 @@ mod tests {
         let c = AppConfig {
             last_vault: Some("/v".into()),
             window_size: Some([1000.0, 700.0]),
+            ..AppConfig::default()
         };
         c.save_to(dir.path()).unwrap();
         assert!(dir.path().join("app.json").is_file());
@@ -83,5 +98,23 @@ mod tests {
         let sub = dir.path().join("pecchi");
         AppConfig::default().save_to(&sub).unwrap();
         assert!(sub.join("app.json").is_file());
+    }
+
+    #[test]
+    fn app_config_old_file_defaults_window_prefs() {
+        let c: AppConfig = serde_json::from_str("{}").unwrap();
+        assert!(!c.system_title_bar);
+        assert!(!c.start_minimized);
+    }
+
+    #[test]
+    fn launched_at_login_detects_flag() {
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(AppConfig::launched_at_login(&args(&[
+            "pecchi",
+            "--autostart"
+        ])));
+        assert!(!AppConfig::launched_at_login(&args(&["pecchi"])));
+        assert!(!AppConfig::launched_at_login(&args(&[])));
     }
 }

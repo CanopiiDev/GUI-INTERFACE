@@ -7,6 +7,7 @@ use crate::notices::{NoticeKind, Notices};
 use crate::pages::first_run::FirstRun;
 use crate::pages::{Dirty, PageId, home};
 use crate::shell::sidebar::{self, SIDEBAR_WIDTH};
+use crate::shell::title_bar::{self, TITLE_BAR_HEIGHT};
 use crate::shell::widgets;
 use crate::theme::Theme;
 use crate::theme::apply;
@@ -45,6 +46,12 @@ pub struct PecchiApp {
     autosave: Debouncer,
     /// Window size seen last frame, saved to the app config on exit.
     window_size: Option<[f32; 2]>,
+    /// The window-frame setting last sent to the OS, so a change in
+    /// Settings takes effect live.
+    decorations_applied: Option<bool>,
+    /// Minimise on the first frame (started at login with "Start
+    /// minimised" on). egui 0.38 has no builder option for this.
+    pending_minimize: bool,
 }
 
 impl PecchiApp {
@@ -76,6 +83,9 @@ impl PecchiApp {
                     }
                 });
         apply::apply(&cc.egui_ctx, &Theme::dark());
+        let args: Vec<String> = std::env::args().collect();
+        let pending_minimize = AppConfig::launched_at_login(&args) && config.start_minimized;
+        let decorations_applied = Some(config.system_title_bar);
         Self {
             config_dir,
             config,
@@ -88,6 +98,8 @@ impl PecchiApp {
             applied: None,
             font_key: None,
             autosave: Debouncer::new(AUTOSAVE_DELAY),
+            decorations_applied,
+            pending_minimize,
             window_size: None,
         }
     }
@@ -242,6 +254,35 @@ impl eframe::App for PecchiApp {
             theme.background.0,
         );
 
+        // Window frame: apply a changed setting live; minimise once if asked.
+        if self.decorations_applied != Some(self.config.system_title_bar) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(
+                self.config.system_title_bar,
+            ));
+            self.decorations_applied = Some(self.config.system_title_bar);
+        }
+        if std::mem::take(&mut self.pending_minimize) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+        }
+
+        // 2. Pecchi's own title bar (unless the system frame is used).
+        let custom_frame = !self.config.system_title_bar;
+        if custom_frame {
+            let location = match &self.workspace {
+                Some(ws) => ws
+                    .pages
+                    .iter()
+                    .find(|p| p.id() == ws.current)
+                    .map_or_else(String::new, |p| p.title().to_string()),
+                None => "Welcome".to_string(),
+            };
+            egui::Panel::top("title_bar")
+                .exact_size(TITLE_BAR_HEIGHT)
+                .resizable(false)
+                .frame(egui::Frame::new().fill(theme.rail_color()))
+                .show(ui, |ui| title_bar::show(ui, &theme, &location));
+        }
+
         let Some(ws) = &mut self.workspace else {
             // No vault yet: the first-run screen.
             let chosen = egui::CentralPanel::default()
@@ -252,6 +293,9 @@ impl eframe::App for PecchiApp {
                 self.finish_first_run(folder, name);
             }
             self.show_notices(&ctx);
+            if custom_frame {
+                title_bar::resize_edges(&ctx);
+            }
             return;
         };
 
@@ -330,6 +374,10 @@ impl eframe::App for PecchiApp {
         }
 
         self.show_notices(&ctx);
+        // Last, so the resize cursor wins over whatever is under the edge.
+        if custom_frame {
+            title_bar::resize_edges(&ctx);
+        }
     }
 
     /// Saves anything not yet saved before the window closes.
