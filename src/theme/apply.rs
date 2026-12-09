@@ -11,6 +11,10 @@ use std::sync::Arc;
 /// Name of the bold-ish font family used for headings and card titles.
 pub const SEMIBOLD: &str = "semibold";
 
+/// Name of the font family that contains only the Phosphor icon font.
+/// Standalone icons must use it (see [`icon_font`]).
+pub const ICONS: &str = "icons";
+
 /// Inter, bundled into the binary (SIL Open Font License, see assets/fonts).
 const INTER_REGULAR: &[u8] = include_bytes!("../../assets/fonts/Inter-Regular.ttf");
 const INTER_SEMIBOLD: &[u8] = include_bytes!("../../assets/fonts/Inter-SemiBold.ttf");
@@ -19,23 +23,32 @@ const INTER_SEMIBOLD: &[u8] = include_bytes!("../../assets/fonts/Inter-SemiBold.
 /// and readable, the theme's custom font (which then takes priority for text).
 /// Returns an error text when the custom font could not be read.
 pub fn install_fonts(ctx: &egui::Context, custom_font: Option<&Path>) -> Option<String> {
+    let mut problem = None;
+    let custom = custom_font.and_then(|path| match std::fs::read(path) {
+        Ok(bytes) => Some(bytes),
+        Err(e) => {
+            problem = Some(format!("Couldn't load font {}: {e}", path.display()));
+            None
+        }
+    });
+    ctx.set_fonts(font_definitions(custom));
+    problem
+}
+
+/// Builds the font setup: for normal text the custom font (if any), then
+/// Inter, then egui's defaults; a `semibold` family the same way with Inter
+/// SemiBold in front; and the Phosphor icon font.
+pub fn font_definitions(custom: Option<Vec<u8>>) -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
     fonts.font_data.insert("inter".into(), Arc::new(egui::FontData::from_static(INTER_REGULAR)));
     fonts.font_data.insert("inter-semibold".into(), Arc::new(egui::FontData::from_static(INTER_SEMIBOLD)));
 
     let proportional = fonts.families.entry(FontFamily::Proportional).or_default();
     proportional.insert(0, "inter".into());
-
-    let mut problem = None;
-    if let Some(path) = custom_font {
-        match std::fs::read(path) {
-            Ok(bytes) => {
-                fonts.font_data.insert("custom".into(), Arc::new(egui::FontData::from_owned(bytes)));
-                // Custom font first; Inter stays as fallback for missing glyphs.
-                fonts.families.entry(FontFamily::Proportional).or_default().insert(0, "custom".into());
-            }
-            Err(e) => problem = Some(format!("Couldn't load font {}: {e}", path.display())),
-        }
+    if let Some(bytes) = custom {
+        fonts.font_data.insert("custom".into(), Arc::new(egui::FontData::from_owned(bytes)));
+        // Custom font first; Inter stays as fallback for missing glyphs.
+        fonts.families.entry(FontFamily::Proportional).or_default().insert(0, "custom".into());
     }
 
     // Semibold family: Inter SemiBold, falling back to the regular chain.
@@ -43,14 +56,21 @@ pub fn install_fonts(ctx: &egui::Context, custom_font: Option<&Path>) -> Option<
     semibold.extend(fonts.families[&FontFamily::Proportional].iter().cloned());
     fonts.families.insert(FontFamily::Name(SEMIBOLD.into()), semibold);
 
-    // Icons: appended as a fallback so icon characters work inside any label.
+    // Icons. Phosphor is added after the first text font, so an icon
+    // mixed into a label ("+ New") still renders. But Inter has its own
+    // glyphs at some of Phosphor's code points, so standalone icons use the
+    // separate `icons` family, which contains Phosphor only.
     egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
     if let Some(list) = fonts.families.get_mut(&FontFamily::Name(SEMIBOLD.into())) {
         list.push("phosphor".into());
     }
+    fonts.families.insert(FontFamily::Name(ICONS.into()), vec!["phosphor".into()]);
+    fonts
+}
 
-    ctx.set_fonts(fonts);
-    problem
+/// The icon font at `size` points. Use it for every standalone icon.
+pub fn icon_font(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(ICONS.into()))
 }
 
 /// A semibold font at `size` points (headings, card titles).
@@ -150,6 +170,22 @@ pub fn apply(ctx: &egui::Context, theme: &Theme) {
 mod tests {
     use super::*;
     use crate::theme::Theme;
+
+    #[test]
+    fn icons_have_their_own_family() {
+        // Inter has glyphs in the private-use area Phosphor uses, and Phosphor
+        // has glyphs for a–z, so neither may shadow the other: standalone
+        // icons use a family that contains only Phosphor…
+        let fonts = font_definitions(None);
+        assert_eq!(fonts.families[&FontFamily::Name(ICONS.into())], ["phosphor"]);
+        assert_eq!(icon_font(18.0).family, FontFamily::Name(ICONS.into()));
+        // …and text families list their text fonts before Phosphor.
+        for family in [FontFamily::Proportional, FontFamily::Name(SEMIBOLD.into())] {
+            let list = &fonts.families[&family];
+            assert!(list.iter().any(|f| f == "phosphor"), "{family:?}");
+            assert_ne!(list[0], "phosphor", "{family:?}");
+        }
+    }
 
     #[test]
     fn panel_fill_uses_opacity() {

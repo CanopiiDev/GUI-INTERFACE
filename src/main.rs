@@ -10,10 +10,13 @@ mod app;
 mod app_config;
 mod debounce;
 mod notices;
+mod pages;
 mod profile;
 mod settings;
+mod shell;
 mod theme;
 mod vault;
+mod workspace;
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
