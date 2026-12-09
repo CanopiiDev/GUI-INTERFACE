@@ -4,8 +4,10 @@
 //! [`default_pages`], so adding a new feature means writing one `Page` and
 //! adding it to that list — no shell code changes.
 
+pub mod first_run;
 pub mod home;
 pub mod placeholder;
+pub mod profile;
 pub mod settings;
 
 use crate::notices::Notices;
@@ -87,6 +89,8 @@ pub struct AppContext<'a> {
     pub dirty: &'a mut Dirty,
     /// Requests for the app, carried out after this frame.
     pub actions: &'a mut Vec<Action>,
+    /// The avatar picture, if the profile has one and it loaded.
+    pub avatar: Option<&'a egui::TextureHandle>,
 }
 
 /// One section of the app.
@@ -140,7 +144,7 @@ pub fn default_pages() -> Vec<Box<dyn Page>> {
         Box::new(P::new(PageId::Send, "Send", icon::PAPER_PLANE_TILT)
             .with_card(2, "PCs on this network", "Sending files between your PCs is coming soon.")),
         Box::new(settings::SettingsPage::default()),
-        Box::new(P::new(PageId::Profile, "Profile", icon::USER_CIRCLE).hidden_from_sidebar()),
+        Box::new(profile::ProfilePage),
     ]
 }
 

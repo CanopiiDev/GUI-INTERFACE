@@ -2,7 +2,7 @@
 //! the profile chip.
 
 use crate::pages::{AppContext, Page, PageId};
-use crate::shell::widgets::{initial_avatar, nav_item, radius, tint};
+use crate::shell::widgets::{avatar, nav_item, radius, tint};
 use crate::theme::apply::semibold;
 use eframe::egui::{self, RichText, Sense};
 use egui_phosphor::regular as icon;
@@ -56,7 +56,7 @@ fn profile_chip(ui: &mut egui::Ui, cx: &AppContext, selected: bool) -> egui::Res
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
-                initial_avatar(ui, theme, shown_name, 32.0);
+                avatar(ui, theme, cx.avatar, shown_name, 32.0);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     ui.label(RichText::new(shown_name).font(semibold(theme.font_size)));

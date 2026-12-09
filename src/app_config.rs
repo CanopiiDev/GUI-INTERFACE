@@ -26,6 +26,12 @@ impl AppConfig {
         directories::ProjectDirs::from("", "", "pecchi").map(|d| d.config_dir().to_path_buf())
     }
 
+    /// The vault to open at start-up: the last one, if its folder still
+    /// exists. `None` means "show the first-run screen".
+    pub fn vault_to_open(&self) -> Option<&Path> {
+        self.last_vault.as_deref().filter(|p| p.is_dir())
+    }
+
     /// Loads `app.json` from `dir`.
     pub fn load_from(dir: &Path) -> LoadOutcome<AppConfig> {
         load_json(&dir.join(FILE_NAME))
@@ -50,6 +56,16 @@ mod tests {
         c.save_to(dir.path()).unwrap();
         assert!(dir.path().join("app.json").is_file());
         assert_eq!(AppConfig::load_from(dir.path()), LoadOutcome::Loaded(c));
+    }
+
+    #[test]
+    fn vault_to_open_needs_existing_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(AppConfig::default().vault_to_open(), None);
+        let gone = AppConfig { last_vault: Some(dir.path().join("deleted")), ..Default::default() };
+        assert_eq!(gone.vault_to_open(), None);
+        let ok = AppConfig { last_vault: Some(dir.path().to_path_buf()), ..Default::default() };
+        assert_eq!(ok.vault_to_open(), Some(dir.path()));
     }
 
     #[test]

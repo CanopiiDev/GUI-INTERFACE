@@ -3,7 +3,7 @@
 
 use crate::pages::AppContext;
 use crate::settings::ThemeMode;
-use crate::shell::widgets::card_frame;
+use crate::shell::widgets::{card_frame, icon_text};
 use crate::theme::apply::{icon_font, semibold};
 use eframe::egui::{self, RichText};
 use egui_phosphor::regular as icon;
@@ -41,7 +41,7 @@ pub fn show(ui: &mut egui::Ui, cx: &mut AppContext, search: &mut String) {
                     // right-to-left: added in reverse visual order
                     theme_toggle(ui, cx);
                     new_button(ui, cx);
-                    search_field(ui, search);
+                    search_field(ui, search, cx.theme.font_size);
                 });
             });
         }
@@ -50,18 +50,18 @@ pub fn show(ui: &mut egui::Ui, cx: &mut AppContext, search: &mut String) {
 
 /// Search, "+ New" and the theme switch, left to right (narrow layout).
 fn controls(ui: &mut egui::Ui, cx: &mut AppContext, search: &mut String) {
-    search_field(ui, search);
+    search_field(ui, search, cx.theme.font_size);
     new_button(ui, cx);
     theme_toggle(ui, cx);
 }
 
 /// The search field. Ctrl+K (Cmd+K on macOS) focuses it.
-fn search_field(ui: &mut egui::Ui, search: &mut String) {
+fn search_field(ui: &mut egui::Ui, search: &mut String, font_size: f32) {
     let id = egui::Id::unique("home-search");
     let response = ui.add(
         egui::TextEdit::singleline(search)
             .id(id)
-            .hint_text(format!("{}  Search everything…   Ctrl+K", icon::MAGNIFYING_GLASS))
+            .hint_text(icon_text(icon::MAGNIFYING_GLASS, "Search everything…   Ctrl+K", font_size))
             .desired_width(280.0),
     );
     if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K)) {
@@ -72,8 +72,11 @@ fn search_field(ui: &mut egui::Ui, search: &mut String) {
 /// "+ New" in the accent colour. Disabled until the Drive exists.
 fn new_button(ui: &mut egui::Ui, cx: &AppContext) {
     let theme = &*cx.theme;
-    let button = egui::Button::new(RichText::new(format!("{} New", icon::PLUS)).color(theme.accent_text.0))
-        .fill(theme.accent.0);
+    let mut label = icon_text(icon::PLUS, "New", theme.font_size);
+    for section in &mut label.sections {
+        section.format.color = theme.accent_text.0;
+    }
+    let button = egui::Button::new(label).fill(theme.accent.0);
     ui.add_enabled(false, button).on_disabled_hover_text("Coming with the Drive");
 }
 

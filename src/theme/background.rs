@@ -13,11 +13,17 @@ pub const MAX_BACKGROUND_SIDE: u32 = 3840;
 /// Decodes the image at `path`, shrinking it if its longest side is above
 /// [`MAX_BACKGROUND_SIDE`]. Errors are returned as readable text.
 pub fn load_background(path: &Path) -> Result<ColorImage, String> {
-    let img = image::open(path).map_err(|e| format!("Couldn't load background {}: {e}", path.display()))?;
+    load_image(path, MAX_BACKGROUND_SIDE)
+}
+
+/// Decodes the image at `path`, shrinking it so its longest side is at most
+/// `max_side` pixels (keeps memory low). Errors are returned as readable text.
+pub fn load_image(path: &Path, max_side: u32) -> Result<ColorImage, String> {
+    let img = image::open(path).map_err(|e| format!("Couldn't load image {}: {e}", path.display()))?;
     let (w, h) = (img.width(), img.height());
     let longest = w.max(h);
-    let img = if longest > MAX_BACKGROUND_SIDE {
-        let scale = MAX_BACKGROUND_SIDE as f64 / longest as f64;
+    let img = if longest > max_side {
+        let scale = max_side as f64 / longest as f64;
         let nw = ((w as f64 * scale).round() as u32).max(1);
         let nh = ((h as f64 * scale).round() as u32).max(1);
         img.resize_exact(nw, nh, image::imageops::FilterType::Triangle)
@@ -118,6 +124,14 @@ mod tests {
         let img = load_background(&path).unwrap();
         assert_eq!(img.resolution()[0], MAX_BACKGROUND_SIDE as usize);
         assert_eq!(img.resolution()[1], 77); // 100 * 3840 / 5000 = 76.8, rounded
+    }
+
+    #[test]
+    fn load_image_respects_max_side() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tall.png");
+        image::RgbaImage::new(300, 600).save(&path).unwrap();
+        assert_eq!(load_image(&path, 256).unwrap().resolution(), [128, 256]);
     }
 
     #[test]

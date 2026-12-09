@@ -71,6 +71,12 @@ impl Workspace {
         Some(self.store.folder(&self.theme_id).join(name))
     }
 
+    /// Absolute path of the avatar picture, if the profile has one.
+    pub fn avatar_path(&self) -> Option<PathBuf> {
+        let name = self.profile.avatar.as_deref()?;
+        Some(self.vault.data_dir().join(name))
+    }
+
     /// Absolute path of the active theme's custom font, if it has one.
     pub fn font_path(&self) -> Option<PathBuf> {
         let name = self.theme.font.as_deref()?;
@@ -89,6 +95,7 @@ impl Workspace {
         navigate: &'a mut Option<PageId>,
         changed: &'a mut Dirty,
         actions: &'a mut Vec<Action>,
+        avatar: Option<&'a eframe::egui::TextureHandle>,
     ) -> (&'a mut Vec<Box<dyn Page>>, PageId, AppContext<'a>) {
         let cx = AppContext {
             vault: &self.vault,
@@ -101,6 +108,7 @@ impl Workspace {
             navigate,
             dirty: changed,
             actions,
+            avatar,
         };
         (&mut self.pages, self.current, cx)
     }

@@ -42,6 +42,14 @@ impl Notices {
         self.items.retain(|n| now.saturating_duration_since(n.created) < NOTICE_LIFETIME);
     }
 
+    /// How long until the oldest message disappears (to schedule a repaint).
+    pub fn next_expiry(&self, now: Instant) -> Option<Duration> {
+        self.items
+            .iter()
+            .map(|n| NOTICE_LIFETIME.saturating_sub(now.saturating_duration_since(n.created)))
+            .min()
+    }
+
     /// The messages, oldest first.
     pub fn iter(&self) -> impl Iterator<Item = &Notice> {
         self.items.iter()
@@ -74,6 +82,16 @@ mod tests {
         n.retain_fresh(t0 + Duration::from_secs(6));
         let texts: Vec<&str> = n.iter().map(|x| x.text.as_str()).collect();
         assert_eq!(texts, ["later"]);
+    }
+
+    #[test]
+    fn next_expiry_is_oldest_notice() {
+        let t0 = Instant::now();
+        let mut n = Notices::default();
+        assert_eq!(n.next_expiry(t0), None);
+        n.push_at(NoticeKind::Info, "a", t0);
+        n.push_at(NoticeKind::Info, "b", t0 + Duration::from_secs(2));
+        assert_eq!(n.next_expiry(t0 + Duration::from_secs(1)), Some(Duration::from_secs(5)));
     }
 
     #[test]

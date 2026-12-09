@@ -7,7 +7,7 @@
 use crate::os::open_in_file_manager;
 use crate::pages::{Action, AppContext, Page, PageId};
 use crate::settings::ThemeMode;
-use crate::shell::widgets::card_frame;
+use crate::shell::widgets::{card_frame, icon_text};
 use crate::theme::HexColor;
 use crate::theme::apply::semibold;
 use crate::theme::store::ThemeEntry;
@@ -53,7 +53,7 @@ impl Page for SettingsPage {
         }
         section(ui, cx, "Vault", |ui, cx| {
             ui.label(format!("Your files are kept in {}", cx.vault.root().display()));
-            if ui.button(format!("{} Open vault folder", icon::FOLDER_OPEN)).clicked() {
+            if ui.button(icon_text(icon::FOLDER_OPEN, "Open vault folder", cx.theme.font_size)).clicked() {
                 open_folder(cx, cx.vault.root().to_path_buf());
             }
             false
@@ -264,7 +264,7 @@ fn theme_files(ui: &mut egui::Ui, cx: &mut AppContext, new_name: &mut String) ->
         }
     });
     ui.horizontal(|ui| {
-        if ui.button(format!("{} Duplicate", icon::COPY)).clicked() {
+        if ui.button(icon_text(icon::COPY, "Duplicate", cx.theme.font_size)).clicked() {
             cx.actions.push(Action::DuplicateTheme);
             added = true;
         }
@@ -276,7 +276,7 @@ fn theme_files(ui: &mut egui::Ui, cx: &mut AppContext, new_name: &mut String) ->
         {
             cx.actions.push(Action::ResetTheme);
         }
-        if ui.button(format!("{} Open themes folder", icon::FOLDER_OPEN)).clicked() {
+        if ui.button(icon_text(icon::FOLDER_OPEN, "Open themes folder", cx.theme.font_size)).clicked() {
             open_folder(cx, cx.store.dir().to_path_buf());
         }
         if ui.button("Reload list").clicked() {

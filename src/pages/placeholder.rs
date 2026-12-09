@@ -11,7 +11,6 @@ pub struct PlaceholderPage {
     id: PageId,
     title: &'static str,
     icon: &'static str,
-    in_sidebar: bool,
     /// (rank, card title, empty-state text) for the Home dashboard.
     card: Option<(u32, &'static str, &'static str)>,
 }
@@ -19,18 +18,12 @@ pub struct PlaceholderPage {
 impl PlaceholderPage {
     /// A placeholder page listed in the sidebar, without a Home card.
     pub fn new(id: PageId, title: &'static str, icon: &'static str) -> Self {
-        Self { id, title, icon, in_sidebar: true, card: None }
+        Self { id, title, icon, card: None }
     }
 
     /// Adds a Home dashboard card at position `rank`.
     pub fn with_card(mut self, rank: u32, card_title: &'static str, empty_text: &'static str) -> Self {
         self.card = Some((rank, card_title, empty_text));
-        self
-    }
-
-    /// Keeps the page out of the sidebar's main list.
-    pub fn hidden_from_sidebar(mut self) -> Self {
-        self.in_sidebar = false;
         self
     }
 }
@@ -44,9 +37,6 @@ impl Page for PlaceholderPage {
     }
     fn icon(&self) -> &'static str {
         self.icon
-    }
-    fn in_sidebar(&self) -> bool {
-        self.in_sidebar
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, cx: &mut AppContext) {

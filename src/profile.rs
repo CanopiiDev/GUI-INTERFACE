@@ -2,6 +2,18 @@
 //! Stored in `<vault>/.pecchi/profile.json`; the avatar image sits next to it.
 
 use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+/// The file name a chosen avatar image is stored under in `.pecchi/`:
+/// `avatar.<ext>`, keeping the picked file's (lower-cased) extension.
+pub fn avatar_file_name(src: &Path) -> String {
+    let ext = src
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .filter(|e| !e.is_empty())
+        .unwrap_or_else(|| "png".into());
+    format!("avatar.{ext}")
+}
 
 /// The user's local profile. There is no online account: this is all of it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -36,6 +48,13 @@ mod tests {
         assert_eq!(p.display_name(), "there");
         let p = Profile { name: "Pecchi fan".into(), ..Default::default() };
         assert_eq!(p.display_name(), "Pecchi fan");
+    }
+
+    #[test]
+    fn avatar_file_name_keeps_lowercase_extension() {
+        assert_eq!(avatar_file_name(std::path::Path::new("/x/Photo.JPG")), "avatar.jpg");
+        assert_eq!(avatar_file_name(std::path::Path::new("me.webp")), "avatar.webp");
+        assert_eq!(avatar_file_name(std::path::Path::new("noext")), "avatar.png");
     }
 
     #[test]
