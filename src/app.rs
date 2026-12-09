@@ -2,7 +2,7 @@
 //! background, sidebar, the current page and notices every frame.
 
 use crate::app_config::AppConfig;
-use crate::autostart::{self, OsAutostart};
+use crate::autostart::{self, Autostart, OsAutostart};
 use crate::debounce::Debouncer;
 use crate::notices::{NoticeKind, Notices};
 use crate::pages::first_run::{FirstRun, FirstRunChoice};
@@ -130,11 +130,19 @@ impl PecchiApp {
                 notices.push(NoticeKind::Error, format!("Couldn't save app config: {e}"));
             }
         }
+        // A returning user (their vault went missing) keeps the start-up
+        // choice the computer has now; someone new gets the switch on.
+        let first_run = FirstRun::new(
+            config
+                .last_vault
+                .as_ref()
+                .map(|_| os_autostart.is_enabled().unwrap_or(false)),
+        );
         Self {
             config_dir,
             config,
             workspace,
-            first_run: FirstRun::default(),
+            first_run,
             notices,
             background: Background::default(),
             avatar: None,
@@ -371,7 +379,8 @@ fn toast(
 }
 
 /// Opens the settings overlay at `section` (or where it was last), on top
-/// of everything but the quick switcher, and closes the profile card.
+/// of everything, and closes the profile card and the quick switcher, so
+/// the next Esc closes the window the user can see.
 fn open_settings(
     layers: &mut Layers,
     settings: &mut SettingsOverlay,
@@ -387,6 +396,15 @@ fn open_settings(
         layers.open(Layer::Settings);
     }
     layers.close(Layer::ProfileCard);
+    layers.close(Layer::Switcher);
+}
+
+/// Takes the Esc press for the layer on top, if a layer is open. An open
+/// egui popup (such as a colour picker) gets Esc first and closes itself.
+fn take_escape(ctx: &egui::Context, any_layer: bool) -> bool {
+    any_layer
+        && !egui::Popup::is_any_open(ctx)
+        && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
 }
 
 impl eframe::App for PecchiApp {
@@ -454,14 +472,13 @@ impl eframe::App for PecchiApp {
 
         // Keys that work everywhere, even while typing in a text field.
         // Esc closes only the layer on top (the switcher before Settings).
-        let any_layer = self.layers.top().is_some();
-        let (switcher_key, settings_key, escape) = ctx.input_mut(|i| {
+        let (switcher_key, settings_key) = ctx.input_mut(|i| {
             (
                 i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::K)),
                 i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::Comma)),
-                any_layer && i.consume_key(Modifiers::NONE, Key::Escape),
             )
         });
+        let escape = take_escape(&ctx, self.layers.top().is_some());
         if switcher_key {
             if self.layers.top() == Some(Layer::Switcher) {
                 self.layers.close(Layer::Switcher);
@@ -565,19 +582,28 @@ impl eframe::App for PecchiApp {
                         search_clicked =
                             header::show(ui, cx.theme, view.icon, view.title, view.topic);
                     }
-                    egui::ScrollArea::vertical()
-                        .auto_shrink(false)
+                    // Keep the scroll bar out of the window's resize band.
+                    let right = title_bar::scroll_margin(custom_frame);
+                    egui::Frame::new()
+                        .inner_margin(egui::Margin {
+                            right: right as i8,
+                            ..Default::default()
+                        })
                         .show(ui, |ui| {
-                            egui::Frame::new().inner_margin(24.0).show(ui, |ui| {
-                                if current == Location::page(PageId::Home) {
-                                    // The Overview shows every other page too.
-                                    home::overview(ui, &mut cx, &pages[1..]);
-                                } else if let Some(page) =
-                                    pages.iter_mut().find(|p| p.id() == current.page)
-                                {
-                                    page.ui(ui, &mut cx, current.view);
-                                }
-                            });
+                            egui::ScrollArea::vertical()
+                                .auto_shrink(false)
+                                .show(ui, |ui| {
+                                    egui::Frame::new().inner_margin(24.0).show(ui, |ui| {
+                                        if current == Location::page(PageId::Home) {
+                                            // The Overview shows every other page too.
+                                            home::overview(ui, &mut cx, &pages[1..]);
+                                        } else if let Some(page) =
+                                            pages.iter_mut().find(|p| p.id() == current.page)
+                                        {
+                                            page.ui(ui, &mut cx, current.view);
+                                        }
+                                    });
+                                });
                         });
                 });
         }
@@ -679,5 +705,57 @@ impl eframe::App for PecchiApp {
             ws.save_dirty(&mut self.notices);
         }
         self.save_app_config();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Runs `f` inside one egui pass in which Esc was pressed.
+    fn with_escape_pressed(f: impl FnOnce(&egui::Context)) {
+        let ctx = egui::Context::default();
+        let mut input = egui::RawInput::default();
+        input.events.push(egui::Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        });
+        ctx.begin_pass(input);
+        f(&ctx);
+        // Nothing is drawn here, so the font texture egui made is dropped.
+        ctx.end_pass().textures_delta.clear();
+    }
+
+    #[test]
+    fn escape_is_left_to_an_open_popup() {
+        with_escape_pressed(|ctx| {
+            egui::Popup::open_id(ctx, egui::Id::unique("colour picker"));
+            assert!(!take_escape(ctx, true));
+            // The popup still sees the key and closes itself.
+            assert!(ctx.input(|i| i.key_pressed(Key::Escape)));
+        });
+    }
+
+    #[test]
+    fn escape_closes_a_layer_when_no_popup_is_open() {
+        with_escape_pressed(|ctx| {
+            assert!(take_escape(ctx, true));
+            assert!(!ctx.input(|i| i.key_pressed(Key::Escape)));
+        });
+        with_escape_pressed(|ctx| assert!(!take_escape(ctx, false)));
+    }
+
+    #[test]
+    fn opening_settings_from_the_switcher_closes_it() {
+        let ctx = egui::Context::default();
+        let mut layers = Layers::default();
+        let mut settings = SettingsOverlay::default();
+        layers.open(Layer::Switcher);
+        open_settings(&mut layers, &mut settings, None, &ctx);
+        assert_eq!(layers.top(), Some(Layer::Settings));
+        assert!(!layers.is_open(Layer::Switcher));
     }
 }

@@ -48,6 +48,16 @@ pub struct FirstRunChoice {
 }
 
 impl FirstRun {
+    /// The first-run screen. `autostart_now` is what the computer's
+    /// start-up list holds for a returning user (whose vault went missing),
+    /// or `None` for someone new, who gets the switch on.
+    pub fn new(autostart_now: Option<bool>) -> Self {
+        Self {
+            start_with_pc: autostart_now.unwrap_or(true),
+            ..Self::default()
+        }
+    }
+
     /// Draws the screen over the whole of `ui`. Returns the choices once
     /// the user presses "Get started".
     pub fn ui(&mut self, ui: &mut egui::Ui, theme: &Theme) -> Option<FirstRunChoice> {
@@ -268,5 +278,15 @@ mod tests {
         let first = FirstRun::default();
         assert!(first.start_with_pc);
         assert!(first.folder.is_none() && first.name.is_empty() && first.error.is_none());
+    }
+
+    #[test]
+    fn returning_user_keeps_their_autostart_choice() {
+        // Someone new gets the switch on; someone whose vault went missing
+        // sees what the computer has now, so picking the folder again
+        // doesn't turn start-up back on behind their back.
+        assert!(FirstRun::new(None).start_with_pc);
+        assert!(!FirstRun::new(Some(false)).start_with_pc);
+        assert!(FirstRun::new(Some(true)).start_with_pc);
     }
 }

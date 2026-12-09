@@ -99,6 +99,13 @@ pub fn show(ui: &mut egui::Ui, theme: &Theme, location: &str) {
     }
 }
 
+/// Room kept free on the right of the main scroll area, so its scroll bar
+/// isn't under the band where a press resizes the window. With the system
+/// title bar the OS does the resizing outside the window, so none is kept.
+pub fn scroll_margin(custom_frame: bool) -> f32 {
+    if custom_frame { RESIZE_GRIP } else { 0.0 }
+}
+
 /// Which edge or corner of `window` the point `pos` is on, within `grip`
 /// points; `None` when it is inside.
 pub fn resize_direction(window: Rect, pos: Pos2, grip: f32) -> Option<ResizeDirection> {
@@ -180,5 +187,15 @@ mod tests {
         assert_eq!(at(3.0, 400.0), Some(ResizeDirection::West));
         assert_eq!(at(500.0, 400.0), None);
         assert_eq!(at(7.0, 400.0), None);
+    }
+
+    #[test]
+    fn main_scrollbar_is_clear_of_the_resize_band() {
+        let w = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(1280.0, 800.0));
+        // The rightmost point of the scroll bar, half-way down the window.
+        let bar_edge = pos2(w.right() - scroll_margin(true) - 0.5, 400.0);
+        assert_eq!(resize_direction(w, bar_edge, RESIZE_GRIP), None);
+        // With the system title bar the OS resizes, so no room is kept.
+        assert_eq!(scroll_margin(false), 0.0);
     }
 }
