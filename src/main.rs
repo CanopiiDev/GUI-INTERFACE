@@ -7,6 +7,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod vault;
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
