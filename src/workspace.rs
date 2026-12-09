@@ -2,12 +2,13 @@
 //! profile, active theme and the pages.
 
 use crate::notices::{NoticeKind, Notices};
-use crate::pages::{Action, AppContext, Dirty, Page, PageId, default_pages};
+use crate::pages::{Action, AppContext, Dirty, Location, Page, PageId, default_pages};
 use crate::profile::Profile;
 use crate::settings::{ThemeMode, VaultSettings};
 use crate::theme::Theme;
 use crate::theme::store::ThemeStore;
 use crate::vault::{Vault, load_json, safe_child, save_json};
+use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -25,7 +26,11 @@ pub struct Workspace {
     requested_theme_id: String,
     pub theme: Theme,
     pub pages: Vec<Box<dyn Page>>,
-    pub current: PageId,
+    /// The page and sub-view being shown. Change it with [`Workspace::go`].
+    pub current: Location,
+    /// The sub-view each page showed last, so going back to a page
+    /// re-opens it where you left it.
+    last_view: HashMap<PageId, usize>,
     pub dirty: Dirty,
 }
 
@@ -59,7 +64,8 @@ impl Workspace {
             requested_theme_id: String::new(),
             theme: Theme::dark(),
             pages: default_pages(),
-            current: PageId::Home,
+            current: Location::page(PageId::Home),
+            last_view: HashMap::new(),
             dirty: Dirty::default(),
         };
         if let Some(name) = ws.profile.avatar.as_deref()
@@ -124,6 +130,29 @@ impl Workspace {
         self.theme_file(self.theme.font.as_deref())
     }
 
+    /// Goes to `to`. A view index past the page's last view is clamped to
+    /// the last one. The view is remembered for [`Workspace::go_page`].
+    pub fn go(&mut self, to: Location) {
+        let count = self
+            .pages
+            .iter()
+            .find(|p| p.id() == to.page)
+            .map_or(0, |p| p.views().len());
+        let view = to.view.min(count.saturating_sub(1));
+        self.current = Location {
+            page: to.page,
+            view,
+        };
+        self.last_view.insert(to.page, view);
+    }
+
+    /// Goes to `page`, re-opening the view it showed last (the first one if
+    /// it was never opened).
+    pub fn go_page(&mut self, page: PageId) {
+        let view = self.last_view.get(&page).copied().unwrap_or(0);
+        self.go(Location { page, view });
+    }
+
     /// Splits the workspace into the page list and the [`AppContext`] the
     /// pages receive, so both can be used at the same time.
     ///
@@ -133,11 +162,11 @@ impl Workspace {
     pub fn parts<'a>(
         &'a mut self,
         notices: &'a mut Notices,
-        navigate: &'a mut Option<PageId>,
+        navigate: &'a mut Option<Location>,
         changed: &'a mut Dirty,
         actions: &'a mut Vec<Action>,
         avatar: Option<&'a eframe::egui::TextureHandle>,
-    ) -> (&'a mut Vec<Box<dyn Page>>, PageId, AppContext<'a>) {
+    ) -> (&'a mut Vec<Box<dyn Page>>, Location, AppContext<'a>) {
         let cx = AppContext {
             vault: &self.vault,
             store: &self.store,
@@ -269,6 +298,41 @@ mod tests {
         let mut notices = Notices::default();
         let ws = Workspace::open(dir.path(), &mut notices).unwrap();
         (dir, ws, notices)
+    }
+
+    #[test]
+    fn going_back_to_a_page_restores_its_view() {
+        let (_dir, mut ws, _) = open();
+        ws.go(Location {
+            page: PageId::Drive,
+            view: 2,
+        });
+        ws.go_page(PageId::Home);
+        assert_eq!(ws.current, Location::page(PageId::Home));
+        ws.go_page(PageId::Drive);
+        assert_eq!(
+            ws.current,
+            Location {
+                page: PageId::Drive,
+                view: 2
+            }
+        );
+    }
+
+    #[test]
+    fn go_clamps_view_index() {
+        let (_dir, mut ws, _) = open();
+        ws.go(Location {
+            page: PageId::Send,
+            view: 99,
+        });
+        assert_eq!(
+            ws.current,
+            Location {
+                page: PageId::Send,
+                view: 2
+            }
+        );
     }
 
     #[test]

@@ -6,7 +6,7 @@
 
 use crate::notices::NoticeKind;
 use crate::os::open_in_file_manager;
-use crate::pages::{Action, AppContext, Page, PageId};
+use crate::pages::{Action, AppContext};
 use crate::settings::ThemeMode;
 use crate::shell::widgets::{card_frame, icon_text};
 use crate::theme::HexColor;
@@ -24,21 +24,9 @@ pub struct SettingsPage {
     new_name: String,
 }
 
-impl Page for SettingsPage {
-    fn id(&self) -> PageId {
-        PageId::Settings
-    }
-    fn title(&self) -> &str {
-        "Settings & themes"
-    }
-    fn icon(&self) -> &'static str {
-        icon::GEAR
-    }
-    fn in_sidebar(&self) -> bool {
-        false
-    }
-
-    fn ui(&mut self, ui: &mut egui::Ui, cx: &mut AppContext) {
+impl SettingsPage {
+    /// Draws the page's content.
+    pub fn ui(&mut self, ui: &mut egui::Ui, cx: &mut AppContext) {
         let themes = self.themes.get_or_insert_with(|| cx.store.list()).clone();
         let heading = semibold(cx.theme.font_size * 1.8);
         ui.label(RichText::new("Settings & themes").font(heading));

@@ -1,13 +1,20 @@
 //! Pages: every section of Pecchi (Home, Drive, Skins, …) is a [`Page`].
 //!
-//! The sidebar and the Home dashboard are built from the list returned by
-//! [`default_pages`], so adding a new feature means writing one `Page` and
-//! adding it to that list — no shell code changes.
+//! The icon rail, the sidebar and the Home dashboard are built from the list
+//! returned by [`default_pages`], so adding a new feature means writing one
+//! `Page` and adding it to that list — no shell code changes.
+//!
+//! Each page has a few sub-views (Drive: "All files", "Recent", …) shown in
+//! the sidebar column, like the channels of a Discord server.
 
 pub mod first_run;
 pub mod home;
 pub mod placeholder;
+// Settings and the profile editor are not pages any more: Task 7 of the
+// Discord-style shell plan shows them in the full-screen settings overlay.
+#[allow(dead_code)]
 pub mod profile;
+#[allow(dead_code)]
 pub mod settings;
 
 use crate::notices::Notices;
@@ -28,8 +35,32 @@ pub enum PageId {
     Images,
     Skins,
     Send,
-    Settings,
-    Profile,
+}
+
+/// One sub-view of a page, listed in the sidebar column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct View {
+    /// Name in the sidebar and the header, e.g. "Recent".
+    pub title: &'static str,
+    /// Phosphor icon character shown before the title.
+    pub icon: &'static str,
+    /// One line under the header saying what this view is for.
+    pub topic: &'static str,
+}
+
+/// Where the user is: a page and one of its sub-views (an index into
+/// [`Page::views`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Location {
+    pub page: PageId,
+    pub view: usize,
+}
+
+impl Location {
+    /// The first view of `page`.
+    pub fn page(page: PageId) -> Self {
+        Self { page, view: 0 }
+    }
 }
 
 /// Which kinds of data changed this frame and need saving (autosave picks
@@ -83,8 +114,8 @@ pub struct AppContext<'a> {
     pub profile: &'a mut Profile,
     /// Where to post "Couldn't save …"-style messages.
     pub notices: &'a mut Notices,
-    /// Set this to switch to another page after the current frame.
-    pub navigate: &'a mut Option<PageId>,
+    /// Set this to go to another page or view after the current frame.
+    pub navigate: &'a mut Option<Location>,
     /// Mark what changed, so it gets saved.
     pub dirty: &'a mut Dirty,
     /// Requests for the app, carried out after this frame.
@@ -97,17 +128,19 @@ pub struct AppContext<'a> {
 pub trait Page {
     /// Unique id of this page.
     fn id(&self) -> PageId;
-    /// Name shown in the sidebar and as the page heading.
+    /// Name shown in the rail tooltip and at the top of the sidebar.
     fn title(&self) -> &str;
-    /// Phosphor icon character shown next to the title.
+    /// Phosphor icon character shown in the rail.
     fn icon(&self) -> &'static str;
-    /// Whether the page is listed in the sidebar's main list. Settings and
-    /// Profile are reached from the bottom of the sidebar instead.
-    fn in_sidebar(&self) -> bool {
-        true
+    /// A short line about the page, for cards and the quick switcher.
+    fn description(&self) -> &str;
+    /// The page's sub-views, in sidebar order. Every page should have at
+    /// least one.
+    fn views(&self) -> &[View] {
+        &[]
     }
-    /// Draws the page's content.
-    fn ui(&mut self, ui: &mut egui::Ui, cx: &mut AppContext);
+    /// Draws the content of sub-view `view` (an index into [`Page::views`]).
+    fn ui(&mut self, ui: &mut egui::Ui, cx: &mut AppContext, view: usize);
     /// Position of this page's card on the Home dashboard, or `None` for no card.
     fn home_card_rank(&self) -> Option<u32> {
         None
@@ -128,42 +161,176 @@ pub fn home_card_order(pages: &[Box<dyn Page>]) -> Vec<usize> {
     ranked.into_iter().map(|(_, i)| i).collect()
 }
 
-/// All pages, in sidebar order. Home must stay first.
+/// Drive's sub-views.
+const DRIVE_VIEWS: [View; 4] = [
+    View {
+        title: "All files",
+        icon: icon::FILES,
+        topic: "Every document, spreadsheet and note in your vault.",
+    },
+    View {
+        title: "Recent",
+        icon: icon::CLOCK_COUNTER_CLOCKWISE,
+        topic: "Files you opened or changed lately.",
+    },
+    View {
+        title: "Starred",
+        icon: icon::STAR,
+        topic: "Files you starred to keep close.",
+    },
+    View {
+        title: "Trash",
+        icon: icon::TRASH,
+        topic: "Deleted files wait here before they are gone for good.",
+    },
+];
+
+/// Characters' sub-views.
+const CHARACTER_VIEWS: [View; 2] = [
+    View {
+        title: "All characters",
+        icon: icon::USERS,
+        topic: "Your own wiki of characters.",
+    },
+    View {
+        title: "Groups",
+        icon: icon::USERS_THREE,
+        topic: "Families, teams and factions your characters belong to.",
+    },
+];
+
+/// Images' sub-views.
+const IMAGE_VIEWS: [View; 3] = [
+    View {
+        title: "All images",
+        icon: icon::IMAGES,
+        topic: "Every picture in your vault.",
+    },
+    View {
+        title: "Minecraft screenshots",
+        icon: icon::CAMERA,
+        topic: "Screenshots from Minecraft, Lunar Client and other launchers.",
+    },
+    View {
+        title: "Albums",
+        icon: icon::STACK,
+        topic: "Pictures grouped the way you like.",
+    },
+];
+
+/// Skins' sub-views.
+const SKIN_VIEWS: [View; 3] = [
+    View {
+        title: "Library",
+        icon: icon::GRID_FOUR,
+        topic: "Your Minecraft skins, shown in 3D.",
+    },
+    View {
+        title: "Editor",
+        icon: icon::PAINT_BRUSH,
+        topic: "Paint skins with layers and auto-shading.",
+    },
+    View {
+        title: "Templates",
+        icon: icon::BOOKS,
+        topic: "Starting points for new skins.",
+    },
+];
+
+/// Send's sub-views.
+const SEND_VIEWS: [View; 3] = [
+    View {
+        title: "Nearby PCs",
+        icon: icon::DESKTOP,
+        topic: "PCs on your network running Pecchi. No cloud, no server.",
+    },
+    View {
+        title: "Received",
+        icon: icon::TRAY_ARROW_DOWN,
+        topic: "Files other PCs sent to you.",
+    },
+    View {
+        title: "Sent",
+        icon: icon::PAPER_PLANE_RIGHT,
+        topic: "Files you sent to other PCs.",
+    },
+];
+
+/// All pages, in rail order. Home must stay first.
 pub fn default_pages() -> Vec<Box<dyn Page>> {
     use placeholder::PlaceholderPage as P;
     vec![
         Box::new(home::HomePage::default()),
-        Box::new(P::new(PageId::Drive, "Drive", icon::FILE_TEXT).with_card(
-            0,
-            "Recent files",
-            "Nothing here yet. Your documents, spreadsheets and linked notes will show up here.",
-        )),
         Box::new(
-            P::new(PageId::Characters, "Characters", icon::USER).with_card(
+            P::new(
+                PageId::Drive,
+                "Drive",
+                icon::FILE_TEXT,
+                "Documents, spreadsheets and linked notes.",
+                &DRIVE_VIEWS,
+            )
+            .with_card(
+                0,
+                "Recent files",
+                "Nothing here yet. Your documents, spreadsheets and linked notes will show up here.",
+            ),
+        ),
+        Box::new(
+            P::new(
+                PageId::Characters,
+                "Characters",
+                icon::USER,
+                "A wiki for your characters.",
+                &CHARACTER_VIEWS,
+            )
+            .with_card(
                 1,
                 "Characters",
                 "No characters yet. Your own wiki of characters is coming soon.",
             ),
         ),
-        Box::new(P::new(PageId::Images, "Images", icon::IMAGE).with_card(
-            3,
-            "New screenshots",
-            "No screenshots yet. Minecraft screenshots (Lunar Client and others) will appear here.",
-        )),
-        Box::new(P::new(PageId::Skins, "Skins", icon::CUBE).with_card(
-            4,
-            "Skin library",
-            "No skins yet. The skin editor and 3D library are coming soon.",
-        )),
         Box::new(
-            P::new(PageId::Send, "Send", icon::PAPER_PLANE_TILT).with_card(
+            P::new(
+                PageId::Images,
+                "Images",
+                icon::IMAGE,
+                "Your picture library and Minecraft screenshots.",
+                &IMAGE_VIEWS,
+            )
+            .with_card(
+                3,
+                "New screenshots",
+                "No screenshots yet. Minecraft screenshots (Lunar Client and others) will appear here.",
+            ),
+        ),
+        Box::new(
+            P::new(
+                PageId::Skins,
+                "Skins",
+                icon::CUBE,
+                "Minecraft skin library and editor.",
+                &SKIN_VIEWS,
+            )
+            .with_card(
+                4,
+                "Skin library",
+                "No skins yet. The skin editor and 3D library are coming soon.",
+            ),
+        ),
+        Box::new(
+            P::new(
+                PageId::Send,
+                "Send",
+                icon::PAPER_PLANE_TILT,
+                "Send files between your PCs over the local network.",
+                &SEND_VIEWS,
+            )
+            .with_card(
                 2,
                 "PCs on this network",
                 "Sending files between your PCs is coming soon.",
             ),
         ),
-        Box::new(settings::SettingsPage::default()),
-        Box::new(profile::ProfilePage),
     ]
 }
 
@@ -181,12 +348,8 @@ mod tests {
     }
 
     #[test]
-    fn sidebar_pages_in_order() {
-        let ids: Vec<PageId> = default_pages()
-            .iter()
-            .filter(|p| p.in_sidebar())
-            .map(|p| p.id())
-            .collect();
+    fn default_pages_order() {
+        let ids: Vec<PageId> = default_pages().iter().map(|p| p.id()).collect();
         assert_eq!(
             ids,
             [
@@ -198,6 +361,21 @@ mod tests {
                 PageId::Send
             ]
         );
+    }
+
+    #[test]
+    fn every_page_has_views() {
+        for page in default_pages() {
+            assert!(!page.views().is_empty(), "{} has no views", page.title());
+            assert!(
+                !page.description().is_empty(),
+                "{} has no description",
+                page.title()
+            );
+            for view in page.views() {
+                assert!(!view.title.is_empty() && !view.topic.is_empty());
+            }
+        }
     }
 
     #[test]

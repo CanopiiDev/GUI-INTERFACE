@@ -2,34 +2,21 @@
 //! "account" — it only exists in your vault, nothing goes online.
 
 use crate::notices::NoticeKind;
-use crate::pages::{AppContext, Page, PageId};
+use crate::pages::AppContext;
 use crate::profile::avatar_file_name;
 use crate::shell::widgets::{avatar, card_frame};
 use crate::theme::apply::semibold;
 use crate::vault::safe_child;
 use eframe::egui::{self, RichText};
-use egui_phosphor::regular as icon;
 use std::fs;
 
 /// The Profile page.
 #[derive(Default)]
 pub struct ProfilePage;
 
-impl Page for ProfilePage {
-    fn id(&self) -> PageId {
-        PageId::Profile
-    }
-    fn title(&self) -> &str {
-        "Profile"
-    }
-    fn icon(&self) -> &'static str {
-        icon::USER_CIRCLE
-    }
-    fn in_sidebar(&self) -> bool {
-        false
-    }
-
-    fn ui(&mut self, ui: &mut egui::Ui, cx: &mut AppContext) {
+impl ProfilePage {
+    /// Draws the page's content.
+    pub fn ui(&mut self, ui: &mut egui::Ui, cx: &mut AppContext) {
         let theme = cx.theme.clone();
         ui.label(RichText::new("Profile").font(semibold(theme.font_size * 1.8)));
         ui.add_space(theme.spacing);

@@ -145,6 +145,56 @@ pub fn avatar(
     )
 }
 
+/// Background and text of [`side_tooltip`]: a dark bubble in every theme,
+/// like Discord's.
+const TOOLTIP_FILL: Color32 = Color32::from_rgb(0x11, 0x12, 0x14);
+const TOOLTIP_TEXT: Color32 = Color32::from_rgb(0xf2, 0xf3, 0xf5);
+
+/// A tooltip bubble to the right of `anchor` with a small arrow pointing at
+/// it. Used by the rail, where egui's own tooltip (under the mouse) would
+/// cover the neighbouring buttons.
+pub fn side_tooltip(ctx: &egui::Context, anchor: egui::Rect, text: &str, theme: &Theme) {
+    const ARROW: f32 = 6.0;
+    let id = egui::Id::unique("side_tooltip");
+    let at = egui::pos2(anchor.right() + 8.0 + ARROW, anchor.center().y);
+    let area = egui::Area::new(id)
+        .order(egui::Order::Tooltip)
+        .fixed_pos(at)
+        .pivot(Align2::LEFT_CENTER)
+        .interactable(false)
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(TOOLTIP_FILL)
+                .corner_radius(CornerRadius::same(6))
+                .inner_margin(egui::Margin::symmetric(12, 8))
+                .shadow(egui::Shadow {
+                    offset: [0, 4],
+                    blur: 12,
+                    spread: 0,
+                    color: Color32::from_black_alpha(80),
+                })
+                .show(ui, |ui| {
+                    ui.label(
+                        egui::RichText::new(text)
+                            .font(semibold(theme.font_size + 1.0))
+                            .color(TOOLTIP_TEXT),
+                    );
+                });
+        });
+    // The arrow: a small triangle on the bubble's left edge.
+    let left = area.response.rect.left_center();
+    let painter = ctx.layer_painter(area.response.layer_id);
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            left + egui::vec2(0.0, -ARROW),
+            left + egui::vec2(-ARROW, 0.0),
+            left + egui::vec2(0.0, ARROW),
+        ],
+        TOOLTIP_FILL,
+        Stroke::NONE,
+    ));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

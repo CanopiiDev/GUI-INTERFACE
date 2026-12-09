@@ -5,7 +5,8 @@ use crate::app_config::AppConfig;
 use crate::debounce::Debouncer;
 use crate::notices::{NoticeKind, Notices};
 use crate::pages::first_run::FirstRun;
-use crate::pages::{Dirty, PageId, home};
+use crate::pages::{Dirty, Location, PageId, home};
+use crate::shell::rail::{self, RAIL_WIDTH};
 use crate::shell::sidebar::{self, SIDEBAR_WIDTH};
 use crate::shell::title_bar::{self, TITLE_BAR_HEIGHT};
 use crate::shell::widgets;
@@ -272,7 +273,7 @@ impl eframe::App for PecchiApp {
                 Some(ws) => ws
                     .pages
                     .iter()
-                    .find(|p| p.id() == ws.current)
+                    .find(|p| p.id() == ws.current.page)
                     .map_or_else(String::new, |p| p.title().to_string()),
                 None => "Welcome".to_string(),
             };
@@ -299,33 +300,39 @@ impl eframe::App for PecchiApp {
             return;
         };
 
-        // 2. Sidebar, slightly more opaque than cards so text stays readable.
-        let mut navigate = None;
+        // 3. The icon rail, then the current page's sidebar column.
+        let mut navigate: Option<Location> = None;
+        let mut go_page: Option<PageId> = None;
         let mut changed = Dirty::default();
         let mut actions = Vec::new();
-        let sidebar_frame = egui::Frame::new()
-            .fill(widgets::tint(
-                ws.theme.panel.0,
-                (ws.theme.panel_opacity + 0.08).min(1.0),
-            ))
-            .stroke(egui::Stroke::new(1.0, ws.theme.border.0))
-            .inner_margin(12.0);
-        {
-            let (pages, current, mut cx) = ws.parts(
-                &mut self.notices,
-                &mut navigate,
-                &mut changed,
-                &mut actions,
-                self.avatar.as_ref(),
-            );
+        let current = ws.current;
+        egui::Panel::left("rail")
+            .exact_size(RAIL_WIDTH)
+            .resizable(false)
+            .frame(egui::Frame::new().fill(ws.theme.rail_color()))
+            .show(ui, |ui| {
+                go_page = rail::show(ui, &ws.theme, &ws.pages, current.page);
+            });
+        if let Some(page) = ws.pages.iter().find(|p| p.id() == current.page) {
             egui::Panel::left("sidebar")
                 .exact_size(SIDEBAR_WIDTH)
                 .resizable(false)
-                .frame(sidebar_frame)
-                .show(ui, |ui| sidebar::show(ui, pages, current, &mut cx));
+                .frame(
+                    egui::Frame::new()
+                        .fill(ws.theme.sidebar_color())
+                        .inner_margin(egui::Margin::symmetric(8, 12)),
+                )
+                .show(ui, |ui| {
+                    if let Some(view) = sidebar::show(ui, &ws.theme, page.as_ref(), current.view) {
+                        navigate = Some(Location {
+                            page: current.page,
+                            view,
+                        });
+                    }
+                });
         }
 
-        // 3. The current page. The panel itself is transparent so the
+        // 4. The current view. The panel itself is transparent so the
         //    background shows around the cards.
         let margin = ws.theme.spacing * 3.0;
         {
@@ -342,26 +349,30 @@ impl eframe::App for PecchiApp {
                     egui::ScrollArea::vertical()
                         .auto_shrink(false)
                         .show(ui, |ui| {
-                            if current == PageId::Home {
-                                // Home first draws its welcome bar, then every
-                                // other page's dashboard card.
+                            if current == Location::page(PageId::Home) {
+                                // The Overview first draws the welcome bar,
+                                // then every other page's dashboard card.
                                 let (home_page, others) =
                                     pages.split_first_mut().expect("Home page");
-                                home_page.ui(ui, &mut cx);
+                                home_page.ui(ui, &mut cx, 0);
                                 ui.add_space(cx.theme.spacing * 2.0);
                                 home::cards(ui, &mut cx, others);
-                            } else if let Some(page) = pages.iter_mut().find(|p| p.id() == current)
+                            } else if let Some(page) =
+                                pages.iter_mut().find(|p| p.id() == current.page)
                             {
-                                page.ui(ui, &mut cx);
+                                page.ui(ui, &mut cx, current.view);
                             }
                         });
                 });
         }
 
-        // 4. React to what happened this frame.
+        // 5. React to what happened this frame.
         let now = Instant::now();
-        if let Some(id) = navigate {
-            ws.current = id;
+        if let Some(page) = go_page {
+            ws.go_page(page);
+        }
+        if let Some(to) = navigate {
+            ws.go(to);
         }
         if ws.end_frame(changed, actions, &mut self.notices) {
             self.autosave.mark_dirty(now);
