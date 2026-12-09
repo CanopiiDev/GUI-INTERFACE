@@ -224,6 +224,14 @@ fn bubble(ctx: &egui::Context, anchor: egui::Rect, text: &str, theme: &Theme, ab
     ));
 }
 
+/// A key cap like `Ctrl` or `K`, for keyboard shortcut hints.
+pub fn kbd(ui: &mut egui::Ui, theme: &Theme, key: &str) -> Response {
+    let width = kbd_width(ui.painter(), theme, key);
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 18.0), Sense::hover());
+    paint_kbd(ui.painter(), theme, key, rect.right_center());
+    response
+}
+
 /// Font of the key caps.
 fn kbd_font(theme: &Theme) -> FontId {
     FontId::proportional(theme.font_size - 3.0)

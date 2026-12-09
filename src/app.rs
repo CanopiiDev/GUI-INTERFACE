@@ -7,7 +7,9 @@ use crate::notices::{NoticeKind, Notices};
 use crate::pages::first_run::FirstRun;
 use crate::pages::{Dirty, Location, PageId, home};
 use crate::shell::header;
+use crate::shell::layers::{Layer, Layers};
 use crate::shell::profile_card::ProfileCard;
+use crate::shell::quick_switcher::{self, QuickSwitcher, Target};
 use crate::shell::rail::{self, RAIL_WIDTH};
 use crate::shell::sidebar::{self, SIDEBAR_WIDTH};
 use crate::shell::title_bar::{self, TITLE_BAR_HEIGHT};
@@ -18,7 +20,7 @@ use crate::theme::background::{Background, load_image};
 use crate::theme::{self, Theme};
 use crate::vault::{FileKey, file_key};
 use crate::workspace::Workspace;
-use eframe::egui;
+use eframe::egui::{self, Key, KeyboardShortcut, Modifiers};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -58,6 +60,10 @@ pub struct PecchiApp {
     pending_minimize: bool,
     /// The mini profile card above the user panel.
     profile_card: ProfileCard,
+    /// What is open on top of the main window, in stacking order.
+    layers: Layers,
+    /// The Ctrl+K quick switcher's state.
+    switcher: QuickSwitcher,
     /// Where the user panel's avatar button was drawn last frame (the
     /// profile card opens above it).
     user_area: egui::Rect,
@@ -111,6 +117,8 @@ impl PecchiApp {
             pending_minimize,
             window_size: None,
             profile_card: ProfileCard::default(),
+            layers: Layers::default(),
+            switcher: QuickSwitcher::default(),
             user_area: egui::Rect::NOTHING,
         }
     }
@@ -310,6 +318,31 @@ impl eframe::App for PecchiApp {
             return;
         };
 
+        // Keys that work everywhere, even while typing in a text field.
+        // Esc closes only the layer on top (the switcher before Settings).
+        let any_layer = self.layers.top().is_some();
+        let (switcher_key, settings_key, escape) = ctx.input_mut(|i| {
+            (
+                i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::K)),
+                i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::Comma)),
+                any_layer && i.consume_key(Modifiers::NONE, Key::Escape),
+            )
+        });
+        if switcher_key {
+            if self.layers.top() == Some(Layer::Switcher) {
+                self.layers.close(Layer::Switcher);
+            } else {
+                self.switcher.reset();
+                self.layers.open(Layer::Switcher);
+            }
+        }
+        if settings_key {
+            self.layers.open(Layer::Settings);
+        }
+        if escape {
+            self.layers.close_topmost();
+        }
+
         // 3. The icon rail, then the current page's sidebar column.
         let mut navigate: Option<Location> = None;
         let mut go_page: Option<PageId> = None;
@@ -363,24 +396,23 @@ impl eframe::App for PecchiApp {
                 });
         }
         if panel_event.open_card {
-            self.profile_card.open = !self.profile_card.open;
+            if self.layers.is_open(Layer::ProfileCard) {
+                self.layers.close(Layer::ProfileCard);
+            } else {
+                self.layers.open(Layer::ProfileCard);
+            }
         }
         if panel_event.toggle_mode {
             ws.settings.mode = ws.settings.mode.toggled();
             changed.settings = true;
         }
-        // Settings and "Edit profile" open the settings overlay (Task 7).
-        let _edit_profile = self.profile_card.show(
-            &ctx,
-            &ws.theme,
-            &ws.profile,
-            self.avatar.as_ref(),
-            self.user_area,
-        );
+        if panel_event.open_settings {
+            self.layers.open(Layer::Settings);
+        }
 
         // 4. The current view: header on top, then the content, scrolling.
         let main_fill = apply::with_opacity(ws.theme.main_color(), ws.theme.panel_opacity);
-        let mut _search_clicked = false;
+        let mut search_clicked = false;
         {
             let (pages, current, mut cx) = ws.parts(
                 &mut self.notices,
@@ -395,7 +427,7 @@ impl eframe::App for PecchiApp {
                     if let Some(page) = pages.iter().find(|p| p.id() == current.page)
                         && let Some(view) = page.views().get(current.view)
                     {
-                        _search_clicked =
+                        search_clicked =
                             header::show(ui, cx.theme, view.icon, view.title, view.topic);
                     }
                     egui::ScrollArea::vertical()
@@ -415,7 +447,41 @@ impl eframe::App for PecchiApp {
                 });
         }
 
-        // 5. React to what happened this frame.
+        // 5. Things on top: the profile card, then the quick switcher.
+        if search_clicked {
+            self.switcher.reset();
+            self.layers.open(Layer::Switcher);
+        }
+        self.profile_card.open = self.layers.is_open(Layer::ProfileCard);
+        // "Edit profile" opens the settings overlay (Task 7).
+        let _edit_profile = self.profile_card.show(
+            &ctx,
+            &ws.theme,
+            &ws.profile,
+            self.avatar.as_ref(),
+            self.user_area,
+        );
+        if !self.profile_card.open {
+            self.layers.close(Layer::ProfileCard);
+        }
+        if self.layers.is_open(Layer::Switcher) {
+            let entries = quick_switcher::entries(&ws.pages);
+            let chosen = self.switcher.show(&ctx, &ws.theme, &entries);
+            if chosen.is_some() || self.switcher.dismissed {
+                self.layers.close(Layer::Switcher);
+            }
+            match chosen {
+                Some(Target::Go(to)) => navigate = Some(to),
+                Some(Target::OpenSettings(_section)) => self.layers.open(Layer::Settings),
+                Some(Target::ToggleMode) => {
+                    ws.settings.mode = ws.settings.mode.toggled();
+                    changed.settings = true;
+                }
+                None => {}
+            }
+        }
+
+        // 6. React to what happened this frame.
         let now = Instant::now();
         if let Some(page) = go_page {
             ws.go_page(page);

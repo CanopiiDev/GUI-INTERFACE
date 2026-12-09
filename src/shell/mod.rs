@@ -2,8 +2,10 @@
 //! shared widgets.
 
 pub mod header;
+pub mod layers;
 pub mod logo;
 pub mod profile_card;
+pub mod quick_switcher;
 pub mod rail;
 pub mod sidebar;
 pub mod title_bar;

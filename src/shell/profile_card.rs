@@ -26,8 +26,9 @@ pub struct ProfileCard {
 
 impl ProfileCard {
     /// Draws the card (if open) above `anchor`, the user panel's avatar
-    /// button. Closes on a click outside the card or the anchor. Returns
-    /// `true` when "Edit profile" was clicked (the card closes then too).
+    /// button. Closes on a click outside the card or the anchor (`Esc` is
+    /// handled by the app's layer stack). Returns `true` when "Edit
+    /// profile" was clicked (the card closes then too).
     pub fn show(
         &mut self,
         ctx: &egui::Context,
@@ -37,10 +38,6 @@ impl ProfileCard {
         anchor: Rect,
     ) -> bool {
         if !self.open {
-            return false;
-        }
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.open = false;
             return false;
         }
         let card_fill = theme.rail_color();
