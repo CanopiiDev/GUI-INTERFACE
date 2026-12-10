@@ -9,7 +9,7 @@
 //! Everything here blocks, so the app runs it on a background thread
 //! (see [`crate::updater`]).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -17,6 +17,16 @@ use serde::Deserialize;
 /// GitHub's "latest release" endpoint for this repository.
 pub const LATEST_URL: &str =
     "https://api.github.com/repos/CanopiiDev/GUI-INTERFACE/releases/latest";
+
+/// Where to ask for the latest release. Debug builds can point it at a
+/// local test server with the `PECCHI_UPDATE_URL` environment variable.
+pub fn latest_url() -> String {
+    #[cfg(debug_assertions)]
+    if let Ok(url) = std::env::var("PECCHI_UPDATE_URL") {
+        return url;
+    }
+    LATEST_URL.to_string()
+}
 
 /// The release file for this platform. Only Windows builds are published.
 pub const ASSET: &str = if cfg!(windows) {
@@ -200,18 +210,22 @@ pub fn download(release: &Release, dest: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Swaps the running program for `new_exe` and starts the new one. The
-/// caller then closes this instance. The program keeps its path, so the
-/// "start with my computer" entry stays valid.
-pub fn install_and_restart(new_exe: &Path) -> Result<(), String> {
+/// Swaps the running program for `new_exe` and returns the program's path
+/// (unchanged, so the "start with my computer" entry stays valid).
+pub fn install(new_exe: &Path) -> Result<PathBuf, String> {
     // Read the path first: on Linux it reads "(deleted)" after the swap.
     let exe = std::env::current_exe().map_err(|e| format!("couldn't find Pecchi itself: {e}"))?;
     self_replace::self_replace(new_exe).map_err(|e| format!("couldn't replace Pecchi: {e}"))?;
     let _ = std::fs::remove_file(new_exe);
-    std::process::Command::new(&exe)
+    Ok(exe)
+}
+
+/// Starts the (new) program at `exe`; the caller then closes this one.
+pub fn restart(exe: &Path) -> Result<(), String> {
+    std::process::Command::new(exe)
         .spawn()
-        .map_err(|e| format!("updated, but couldn't restart Pecchi: {e}"))?;
-    Ok(())
+        .map(|_| ())
+        .map_err(|e| format!("Pecchi was updated, but couldn't restart: {e}"))
 }
 
 #[cfg(test)]

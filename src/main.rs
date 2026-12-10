@@ -17,9 +17,8 @@ mod profile;
 mod settings;
 mod shell;
 mod theme;
-// Used by the app from Task 2 of the auto-update plan on.
-#[allow(dead_code)]
 mod update;
+mod updater;
 mod vault;
 mod workspace;
 
