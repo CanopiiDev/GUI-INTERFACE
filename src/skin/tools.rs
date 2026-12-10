@@ -88,7 +88,7 @@ fn dab(doc: &mut SkinDoc, tool: Tool, brush: &Brush, x: u32, y: u32, seed: u64) 
             let [r, g, b] = apply_light([cr, cg, cb], light, 0);
             layer.put_pixel(x, y, Rgba([r, g, b, ca]));
         }
-        Tool::Lighten => doc.hand[i] = doc.hand[i].saturating_add(brush.step).min(127),
+        Tool::Lighten => doc.hand[i] = doc.hand[i].saturating_add(brush.step),
         Tool::Darken => doc.hand[i] = doc.hand[i].saturating_sub(brush.step).max(-127),
         Tool::Fill | Tool::Eyedropper => {}
     }
