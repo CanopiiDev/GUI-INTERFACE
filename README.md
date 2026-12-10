@@ -53,6 +53,28 @@ Pecchi registers itself the normal way for each system: the Run key for your use
 a Launch Agent on macOS and an autostart `.desktop` file on Linux. If you move the program,
 it fixes the entry the next time it starts.
 
+## Download and updates
+
+Every change merged into `main` is built by GitHub and published on the
+[Releases page](https://github.com/CanopiiDev/GUI-INTERFACE/releases) as
+`pecchi-windows-x64.exe`. Download it once, put it in a folder of your own
+(for example `Documents\Pecchi`) and start it.
+
+After that you never have to download it again. When a newer version is out,
+Pecchi shows a message in the bottom-right corner at start-up:
+
+> Pecchi 0.1.58 is available &nbsp; **Update**
+
+Click **Update**: Pecchi downloads the new version, checks it against the
+checksum published with the release, saves your work, replaces itself and
+restarts. Your vault, themes, profile and the "start with my computer"
+setting stay as they are. Click × to be asked again next time.
+
+The `.exe` is not code-signed, so the first time you run it Windows may show
+"Windows protected your PC". Click *More info* → *Run anyway*.
+
+Builds you make yourself with `cargo run` don't look for updates.
+
 ## Build and run
 
 You need Rust (stable, 1.85 or newer): <https://rustup.rs>
