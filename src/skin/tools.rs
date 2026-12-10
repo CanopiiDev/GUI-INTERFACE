@@ -52,23 +52,29 @@ impl Default for Brush {
 
 /// One dab of `tool` at texel (`x`, `y`); `seed` varies the Noise tool.
 pub fn stamp(doc: &mut SkinDoc, tool: Tool, brush: &Brush, x: u32, y: u32, seed: u64) {
-    for (cx, cy) in with_mirror(doc, x, y, brush.mirror) {
-        let Some(t) = texel_at(doc.model, cx, cy) else {
-            continue;
-        };
-        let face = face_rect(doc, t);
-        // A square of `size` texels around the texel, cut to its face.
-        let n = brush.size.clamp(1, 4) as i64;
-        let (lo, hi) = (-(n - 1) / 2, n / 2);
-        for dy in lo..=hi {
-            for dx in lo..=hi {
-                let (px, py) = (cx as i64 + dx, cy as i64 + dy);
-                if px < 0 || py < 0 || !face.contains(px as u32, py as u32) {
-                    continue;
-                }
-                dab(doc, tool, brush, px as u32, py as u32, seed);
+    let Some(t) = texel_at(doc.model, x, y) else {
+        return;
+    };
+    let face = face_rect(doc, t);
+    // A square of `size` texels around the texel, cut to its face.
+    let n = brush.size.clamp(1, 4) as i64;
+    let (lo, hi) = (-(n - 1) / 2, n / 2);
+    let mut texels = Vec::new();
+    for dy in lo..=hi {
+        for dx in lo..=hi {
+            let (px, py) = (x as i64 + dx, y as i64 + dy);
+            if px >= 0 && py >= 0 && face.contains(px as u32, py as u32) {
+                // Each texel is mirrored on its own, so the mirrored square
+                // is an exact mirror image even for even sizes.
+                texels.extend(with_mirror(doc, px as u32, py as u32, brush.mirror));
             }
         }
+    }
+    // Where the square and its mirror overlap, each texel gets one dab.
+    texels.sort_unstable();
+    texels.dedup();
+    for (px, py) in texels {
+        dab(doc, tool, brush, px, py, seed);
     }
 }
 
@@ -215,6 +221,57 @@ mod tests {
 
     fn doc() -> SkinDoc {
         SkinDoc::new("t", Model::Classic)
+    }
+
+    /// The texels the active layer has painted.
+    fn painted(d: &SkinDoc) -> Vec<(u32, u32)> {
+        let px = &d.layers[0].pixels;
+        let mut out = Vec::new();
+        for y in 0..SKIN {
+            for x in 0..SKIN {
+                if px.get_pixel(x, y).0[3] != 0 {
+                    out.push((x, y));
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn mirror_even_brush_is_symmetric() {
+        for model in [Model::Classic, Model::Slim] {
+            // Head front, body front, right arm front, right leg top.
+            for (x, y) in [(8, 10), (21, 25), (45, 22), (5, 17)] {
+                for size in 1..=4 {
+                    let mut d = SkinDoc::new("t", model);
+                    let b = Brush {
+                        mirror: true,
+                        ..brush(size)
+                    };
+                    stamp(&mut d, Tool::Pencil, &b, x, y, 0);
+                    let p = painted(&d);
+                    for &(px, py) in &p {
+                        let m = mirror(model, px, py).unwrap();
+                        assert!(
+                            p.contains(&m),
+                            "{model:?} size {size} at ({x},{y}): ({px},{py}) painted, mirror {m:?} not"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mirror_overlap_shades_once() {
+        let mut d = doc();
+        let b = Brush {
+            mirror: true,
+            ..brush(4)
+        };
+        // Middle of the head front: the brush and its mirror overlap.
+        stamp(&mut d, Tool::Lighten, &b, 11, 11, 0);
+        assert!(d.hand.iter().all(|&h| h == 0 || h == b.step));
     }
 
     fn brush(size: u32) -> Brush {
