@@ -8,7 +8,7 @@ use std::time::Instant;
 use eframe::egui::{self, RichText, vec2};
 use egui_phosphor::regular as icon;
 
-use super::editor::sym;
+use super::editor::{lock_button, sym};
 use crate::skin::doc::{self, PaintLayer};
 use crate::skin::session::Session;
 use crate::theme::Theme;
@@ -130,13 +130,7 @@ impl LayersPanel {
                     {
                         s.edit(now, |d| d.layers[i].visible = !visible);
                     }
-                    let lock = if locked {
-                        icon::LOCK_SIMPLE
-                    } else {
-                        icon::LOCK_SIMPLE_OPEN
-                    };
-                    if ui
-                        .add(egui::Button::new(sym(lock, 14.0)).frame(false))
+                    if lock_button(ui, theme, locked)
                         .on_hover_text(if locked {
                             "Unlock"
                         } else {

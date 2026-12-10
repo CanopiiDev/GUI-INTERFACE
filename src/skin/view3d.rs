@@ -241,9 +241,51 @@ pub fn visible_faces(model: Model, cam: &Camera, vis: &Visibility) -> Vec<(usize
     out
 }
 
+/// How the 3D view lights the player. Only the view: the skin's colours
+/// are never changed by it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lighting {
+    pub on: bool,
+    /// 0 (no light) .. 1 (Minecraft's own face light).
+    pub strength: f32,
+}
+
+impl Default for Lighting {
+    /// Off, so painted colours are seen as they are.
+    fn default() -> Self {
+        Lighting {
+            on: false,
+            strength: 0.6,
+        }
+    }
+}
+
+/// How bright `face` is drawn under `light` (1 = as painted).
+pub fn face_light(face: Face, light: Lighting) -> f32 {
+    if !light.on {
+        return 1.0;
+    }
+    // Minecraft's fixed face light: top full, front/back 0.8, sides 0.6,
+    // bottom 0.5.
+    let mc = match face {
+        Face::Top => 1.0,
+        Face::Front | Face::Back => 0.8,
+        Face::Right | Face::Left => 0.6,
+        Face::Bottom => 0.5,
+    };
+    1.0 - (1.0 - mc) * light.strength.clamp(0.0, 1.0)
+}
+
 /// The textured mesh of the model for egui, using texture `tex` (the
 /// skin, 64×64, best drawn with nearest-neighbour filtering).
-pub fn mesh(model: Model, tex: TextureId, rect: Rect, cam: &Camera, vis: &Visibility) -> Mesh {
+pub fn mesh(
+    model: Model,
+    tex: TextureId,
+    rect: Rect,
+    cam: &Camera,
+    vis: &Visibility,
+    light: Lighting,
+) -> Mesh {
     let boxes = cuboids(model);
     let mut mesh = Mesh::with_texture(tex);
     let n = SKIN as f32;
@@ -252,11 +294,13 @@ pub fn mesh(model: Model, tex: TextureId, rect: Rect, cam: &Camera, vis: &Visibi
         let r = c.face_rect(face);
         let (w, h) = (r.w as f32, r.h as f32);
         let base = mesh.vertices.len() as u32;
+        let k = (face_light(face, light) * 255.0).round() as u8;
+        let color = Color32::from_rgb(k, k, k);
         for (fu, fv) in [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)] {
             mesh.vertices.push(egui::epaint::Vertex {
                 pos: project(cam, rect, c.face_point(face, fu, fv)),
                 uv: pos2((r.x as f32 + fu) / n, (r.y as f32 + fv) / n),
-                color: Color32::WHITE,
+                color,
             });
         }
         mesh.add_triangle(base, base + 1, base + 2);
@@ -402,6 +446,54 @@ mod tests {
     use super::*;
     use crate::skin::layout::Part;
 
+    #[test]
+    fn lighting_off_keeps_true_colours() {
+        let m = mesh(
+            Model::Classic,
+            TextureId::default(),
+            Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 400.0)),
+            &Camera::default(),
+            &Visibility::default(),
+            Lighting::default(),
+        );
+        assert!(!m.vertices.is_empty());
+        assert!(m.vertices.iter().all(|v| v.color == Color32::WHITE));
+    }
+
+    #[test]
+    fn lighting_darkens_sides_more_than_top() {
+        let on = Lighting {
+            on: true,
+            strength: 1.0,
+        };
+        let l = |f| face_light(f, on);
+        assert_eq!(l(Face::Top), 1.0);
+        assert!(l(Face::Top) > l(Face::Front));
+        assert_eq!(l(Face::Front), l(Face::Back));
+        assert!(l(Face::Front) > l(Face::Right));
+        assert_eq!(l(Face::Right), l(Face::Left));
+        assert!(l(Face::Right) > l(Face::Bottom));
+        // Half strength is half as dark; off or zero strength is no light.
+        let half = Lighting {
+            strength: 0.5,
+            ..on
+        };
+        assert!(
+            (1.0 - face_light(Face::Bottom, half) - (1.0 - l(Face::Bottom)) / 2.0).abs() < 1e-6
+        );
+        let off = Lighting { on: false, ..on };
+        assert!(Face::ALL.into_iter().all(|f| face_light(f, off) == 1.0));
+        let lit = mesh(
+            Model::Classic,
+            TextureId::default(),
+            Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 400.0)),
+            &Camera::default(),
+            &Visibility::default(),
+            on,
+        );
+        assert!(lit.vertices.iter().any(|v| v.color != Color32::WHITE));
+    }
+
     fn view() -> Rect {
         Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 400.0))
     }
@@ -522,7 +614,14 @@ mod tests {
             pick(Model::Classic, &empty(), view(), &cam, &vis, pos),
             None
         );
-        let quads = mesh(Model::Classic, TextureId::default(), view(), &cam, &vis);
+        let quads = mesh(
+            Model::Classic,
+            TextureId::default(),
+            view(),
+            &cam,
+            &vis,
+            Lighting::default(),
+        );
         assert_eq!(quads.vertices.len() % 4, 0);
         // Head and hat fronts are gone: 4 limbs + body, base and overlay.
         assert_eq!(quads.vertices.len() / 4, 10);

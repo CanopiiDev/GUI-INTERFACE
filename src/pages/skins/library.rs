@@ -252,6 +252,7 @@ impl Library {
                     rect,
                     &Camera::default(),
                     &Visibility::default(),
+                    view3d::Lighting::default(),
                 )));
             }
             None => {

@@ -260,9 +260,10 @@ pub fn paint_3d(
     model: Model,
     cam: &Camera,
     vis: &Visibility,
+    light: view3d::Lighting,
     hover: Option<(u32, u32)>,
 ) {
-    painter.add(Shape::mesh(view3d::mesh(model, tex, rect, cam, vis)));
+    painter.add(Shape::mesh(view3d::mesh(model, tex, rect, cam, vis, light)));
     // Only outline a texel on a face the camera can see: one hovered in
     // the 2D view may sit on the far side of the player.
     let faces = view3d::visible_faces(model, cam, vis);

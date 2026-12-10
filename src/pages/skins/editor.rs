@@ -23,8 +23,8 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use eframe::egui::{
-    self, ColorImage, Frame, Margin, Pos2, Rect, RichText, Sense, TextureHandle, TextureOptions,
-    vec2,
+    self, Color32, ColorImage, Frame, Margin, Pos2, Rect, RichText, Sense, TextureHandle,
+    TextureOptions, vec2,
 };
 use egui_phosphor::regular as icon;
 use image::RgbaImage;
@@ -178,6 +178,21 @@ pub struct Editor {
     shade: ShadePanel,
     /// The palettes saved in the vault.
     saved: SavedPalettes,
+    /// How the 3D view looks.
+    pub look: ViewLook,
+    /// A menu or other popup was open when this frame began: the click
+    /// that closes it must not also paint.
+    popup_was_open: bool,
+}
+
+/// How the 3D view looks: only the view, never the skin.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ViewLook {
+    pub light: view3d::Lighting,
+    /// The background colour; `None` is the theme's.
+    pub background: Option<[u8; 3]>,
+    /// Hide the floor grid.
+    pub no_floor: bool,
 }
 
 /// The camera angle buttons, with their keys (like Blockbench's numpad
@@ -309,6 +324,9 @@ impl Editor {
         let skins = store::skins_dir(cx.vault);
         let templates = store::templates_dir(cx.vault);
         self.saved.open(&palettes::dir(&skins));
+        // Before anything is drawn: a popup still open now was open last
+        // frame, and a click on the canvas only closes it.
+        self.popup_was_open = egui::Popup::is_any_open(ui.ctx());
         self.shortcuts(ui, cx.notices, now);
         if self.texture.is_none() || self.shown.is_none() {
             self.refresh();
@@ -960,11 +978,11 @@ impl Editor {
     fn outliner(&mut self, ui: &mut egui::Ui, theme: &Theme) {
         let vis = &mut self.vis;
         ui.horizontal(|ui| {
-            lock_toggle(ui, &mut self.lock_base, "the base layer");
+            lock_toggle(ui, theme, &mut self.lock_base, "the base layer");
             eye_row(ui, theme, &mut vis.base, icon::PERSON, "Base layer");
         });
         ui.horizontal(|ui| {
-            lock_toggle(ui, &mut self.lock_outer, "the overlay");
+            lock_toggle(ui, theme, &mut self.lock_outer, "the overlay");
             eye_row(
                 ui,
                 theme,
@@ -1098,7 +1116,7 @@ impl Editor {
             egui::UiBuilder::new()
                 .max_rect(bar.shrink2(vec2(10.0, 4.0)))
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
-            |ui| self.view_bar(ui),
+            |ui| self.view_bar(ui, theme),
         );
         let resp = ui.allocate_rect(view, Sense::click_and_drag());
         // Ease the zooms; frames are asked for only while one moves.
@@ -1143,11 +1161,21 @@ impl Editor {
 
     /// 3D / 2D and the grid on the right; the camera angles on the left,
     /// as buttons when they fit and as a menu when they don't.
-    fn view_bar(&mut self, ui: &mut egui::Ui) {
+    fn view_bar(&mut self, ui: &mut egui::Ui, theme: &Theme) {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if self.mode == ViewMode::TwoD {
                 ui.toggle_value(&mut self.grid, sym(icon::GRID_NINE, 15.0))
                     .on_hover_text("Pixel grid");
+            } else {
+                // Stays open while settings are changed; a click outside
+                // closes it.
+                let keep_open = egui::containers::menu::MenuConfig::new()
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+                egui::containers::menu::MenuButton::new(sym(icon::SLIDERS_HORIZONTAL, 15.0))
+                    .config(keep_open)
+                    .ui(ui, |ui| look_menu(ui, theme, &mut self.look))
+                    .0
+                    .on_hover_text("View settings: light, background, floor");
             }
             ui.selectable_value(
                 &mut self.mode,
@@ -1228,7 +1256,12 @@ impl Editor {
                 let Some(tex) = self.texture_3d.as_ref().map(|t| t.id()) else {
                     return;
                 };
-                canvas::paint_floor(&painter, theme, rect, &self.camera);
+                if let Some([r, g, b]) = self.look.background {
+                    painter.rect_filled(rect, 0.0, Color32::from_rgb(r, g, b));
+                }
+                if !self.look.no_floor {
+                    canvas::paint_floor(&painter, theme, rect, &self.camera);
+                }
                 canvas::paint_3d(
                     &painter,
                     theme,
@@ -1237,6 +1270,7 @@ impl Editor {
                     model,
                     &self.camera,
                     &self.vis,
+                    self.look.light,
                     hovered,
                 );
                 if self.shade.open {
@@ -1297,9 +1331,10 @@ impl Editor {
             Which::ThreeD => canvas::texel_3d(model, &shown, rect, &cam, &vis, pos)
                 .filter(|&(x, y)| texel_at(model, x, y).is_some()),
         };
+        let popup_was_open = self.popup_was_open;
         let (pressed, down, released, pos, mods) = ui.input(|i| {
             (
-                i.pointer.primary_pressed(),
+                i.pointer.primary_pressed() && !popup_was_open,
                 i.pointer.primary_down(),
                 i.pointer.primary_released(),
                 i.pointer.interact_pos(),
@@ -1793,6 +1828,48 @@ fn eye_row(ui: &mut egui::Ui, theme: &Theme, on: &mut bool, symbol: &str, name: 
 }
 
 /// A panel that folds away with a click on its title.
+/// Background presets for the 3D view: dark, grey, light, sky, green.
+const BACKGROUNDS: [[u8; 3]; 5] = [
+    [24, 24, 28],
+    [110, 110, 116],
+    [220, 220, 224],
+    [140, 185, 230],
+    [70, 160, 90],
+];
+
+/// The 3D view settings: light, background and floor. They only change
+/// how the view looks, never the skin.
+fn look_menu(ui: &mut egui::Ui, theme: &Theme, look: &mut ViewLook) {
+    ui.set_min_width(220.0);
+    ui.checkbox(&mut look.light.on, "Lighting")
+        .on_hover_text("Darken the sides like Minecraft does; the skin isn't changed");
+    ui.add_enabled(
+        look.light.on,
+        egui::Slider::new(&mut look.light.strength, 0.0..=1.0).text("Strength"),
+    );
+    ui.separator();
+    // Preset swatches: a colour-picker popup would close this menu.
+    ui.label("Background");
+    ui.horizontal(|ui| {
+        if ui
+            .selectable_label(look.background.is_none(), "Theme")
+            .clicked()
+        {
+            look.background = None;
+        }
+        for c in BACKGROUNDS {
+            let rgba = [c[0], c[1], c[2], 255];
+            if color::swatch(ui, theme, rgba, look.background == Some(c)).clicked() {
+                look.background = Some(c);
+            }
+        }
+    });
+    let mut floor = !look.no_floor;
+    if ui.checkbox(&mut floor, "Floor grid").changed() {
+        look.no_floor = !floor;
+    }
+}
+
 /// "Classic" or "Slim".
 fn model_name(model: Model) -> &'static str {
     match model {
@@ -1802,24 +1879,25 @@ fn model_name(model: Model) -> &'static str {
 }
 
 /// A lock button: when on, the tools don't paint on `what`.
-fn lock_toggle(ui: &mut egui::Ui, on: &mut bool, what: &str) {
-    let symbol = if *on {
-        icon::LOCK_SIMPLE
-    } else {
-        icon::LOCK_SIMPLE_OPEN
-    };
+fn lock_toggle(ui: &mut egui::Ui, theme: &Theme, on: &mut bool, what: &str) {
     let tip = if *on {
         format!("Unlock {what}")
     } else {
         format!("Lock {what}: tools won't paint on it")
     };
-    if ui
-        .add(egui::Button::new(sym(symbol, 14.0)).frame(false))
-        .on_hover_text(tip)
-        .clicked()
-    {
+    if lock_button(ui, theme, *on).on_hover_text(tip).clicked() {
         *on = !*on;
     }
+}
+
+/// A closed lock in the accent colour when `locked`, else a faint open one.
+pub fn lock_button(ui: &mut egui::Ui, theme: &Theme, locked: bool) -> egui::Response {
+    let text = if locked {
+        sym(icon::LOCK_SIMPLE, 14.0).color(theme.accent.0)
+    } else {
+        sym(icon::LOCK_SIMPLE_OPEN, 14.0).weak()
+    };
+    ui.add(egui::Button::new(text).frame(false))
 }
 
 fn fold(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
