@@ -9,7 +9,8 @@
 //! user corrects a guess with ↑ / ↓, stored per (layer, colour).
 //!
 //! Then each texel gets:
-//! - **volume**: rounded boxes lit by the sun (light side, shadow side);
+//! - **volume**: rounded boxes in soft sunlight; front and back are lit
+//!   alike, so no side of the player is left dark;
 //! - **cast shadow**: darker when a higher area lies 1–2 texels toward the
 //!   sun (under a belt, under a jacket's edge, under the hair);
 //! - **texture**: a little fixed noise;
@@ -202,8 +203,14 @@ pub fn auto_shade(doc: &SkinDoc) -> ShadeMap {
                 rounded[a] = n[a] + BEND * along;
             }
             let rounded = super::doc::normalize(rounded);
-            let lit = rounded.iter().zip(&sun).map(|(a, b)| a * b).sum::<f32>();
-            let mut light = (lit - 0.25) * strength * 90.0;
+            // Front and back are lit alike, the way skin artists shade
+            // them: the sun's depth always comes from the side a face looks
+            // at, so the back isn't left in the dark. Left/right and
+            // above/below follow the sun.
+            let lit = rounded[0] * sun[0] + rounded[1] * sun[1] + rounded[2].abs() * sun[2].abs();
+            // Soft light that wraps around the model (half-Lambert): the
+            // side away from the sun is a little darker, not black.
+            let mut light = ((lit * 0.5 + 0.5) - WRAP_MID) * strength * WRAP_RANGE;
             // Cast shadow from a higher area 1–3 texels toward the sun,
             // fading with the distance.
             if let (Some(own), Some((dx, dy))) = (height(x, y), toward_sun(doc, t, sun)) {
@@ -259,6 +266,12 @@ fn toward_sun(doc: &SkinDoc, t: Texel, sun: [f32; 3]) -> Option<(i64, i64)> {
     }
     Some(((su / len).round() as i64, (sv / len).round() as i64))
 }
+
+/// The wrapped light (0..1) that leaves a texel's colour as it is.
+const WRAP_MID: f32 = 0.6;
+
+/// How far the wrapped light moves the lightness from darkest to lightest.
+const WRAP_RANGE: f32 = 90.0;
 
 /// How far a face bends toward its edges (1: it meets the next face at
 /// the same angle, so the light has no step there).
@@ -423,6 +436,68 @@ mod tests {
         assert!(light(&m, top.x + 2, top.y + 1) > light(&m, bottom.x + 2, bottom.y + 1));
         let front = rect(Part::Body, false, Face::Front);
         assert!(light(&m, front.x + 3, front.y) > light(&m, front.x + 3, front.y + 11));
+    }
+
+    /// The average light on one face.
+    fn face_light(m: &ShadeMap, part: Part, face: Face) -> f32 {
+        let f = rect(part, false, face);
+        let mut sum = 0.0;
+        for y in f.y..f.y + f.h {
+            for x in f.x..f.x + f.w {
+                sum += light(m, x, y) as f32;
+            }
+        }
+        sum / (f.w * f.h) as f32
+    }
+
+    #[test]
+    fn back_is_lit_like_the_front() {
+        // Skin artists shade the back like the front: the sun in front
+        // doesn't leave the whole back in the dark.
+        let m = auto_shade(&default_sun(GREY));
+        for part in [Part::Head, Part::Body, Part::RightArm, Part::LeftLeg] {
+            let front = face_light(&m, part, Face::Front);
+            let back = face_light(&m, part, Face::Back);
+            assert!(
+                (front - back).abs() <= 3.0,
+                "{part:?}: front {front} back {back}"
+            );
+        }
+    }
+
+    #[test]
+    fn no_side_is_left_dark() {
+        // Around a part the four sides stay close; none goes much darker.
+        let m = auto_shade(&default_sun(GREY));
+        for part in [Part::Head, Part::Body, Part::RightArm, Part::LeftLeg] {
+            let sides =
+                [Face::Front, Face::Back, Face::Left, Face::Right].map(|f| face_light(&m, part, f));
+            let lo = sides.iter().cloned().fold(f32::MAX, f32::min);
+            let hi = sides.iter().cloned().fold(f32::MIN, f32::max);
+            assert!(hi - lo <= 25.0, "{part:?}: sides {sides:?}");
+            assert!(lo >= -25.0, "{part:?}: darkest side {lo}");
+        }
+    }
+
+    #[test]
+    fn lower_part_of_a_limb_is_darker() {
+        let m = auto_shade(&default_sun(GREY));
+        for part in [Part::RightArm, Part::LeftLeg] {
+            for face in [Face::Front, Face::Back] {
+                let f = rect(part, false, face);
+                let row = |y: u32| {
+                    (f.x..f.x + f.w)
+                        .map(|x| light(&m, x, y) as f32)
+                        .sum::<f32>()
+                };
+                assert!(
+                    row(f.y + 1) > row(f.y + f.h - 2) + 10.0,
+                    "{part:?} {face:?}: top {} bottom {}",
+                    row(f.y + 1),
+                    row(f.y + f.h - 2)
+                );
+            }
+        }
     }
 
     #[test]
