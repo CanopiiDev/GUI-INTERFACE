@@ -637,7 +637,7 @@ impl Editor {
         });
     }
 
-    /// The other view (Blockbench's "UV" panel) and the outliner.
+    /// The other view (UV or Preview), then the colour and the palette.
     fn left_column(&mut self, ui: &mut egui::Ui, theme: &Theme, now: Instant) {
         let which = self.mode.side();
         section(
@@ -655,7 +655,13 @@ impl Editor {
         ui.add_space(10.0);
         egui::ScrollArea::vertical()
             .auto_shrink(false)
-            .show(ui, |ui| fold(ui, "Outliner", |ui| self.outliner(ui, theme)));
+            .show(ui, |ui| {
+                // Folding panels, like Blockbench's sidebars.
+                fold(ui, "Colour", |ui| {
+                    self.picker.show(ui, theme, &mut self.brush.color);
+                });
+                fold(ui, "Palette", |ui| self.palette(ui, theme, now));
+            });
     }
 
     /// What the views show, like Blockbench's outliner: an eye per layer
@@ -690,20 +696,15 @@ impl Editor {
         );
     }
 
-    /// Colour, palette and recent colours. Layers and Auto-shade go here
-    /// too.
+    /// Layers, what the views show, and Auto-shade.
     fn right_column(&mut self, ui: &mut egui::Ui, cx: &mut AppContext, now: Instant) {
         let theme: &Theme = cx.theme;
-        // Folding panels, like Blockbench's sidebars.
-        fold(ui, "Colour", |ui| {
-            self.picker.show(ui, theme, &mut self.brush.color);
-        });
-        fold(ui, "Palette", |ui| self.palette(ui, theme, now));
         fold(ui, "Layers", |ui| {
             if let Some(s) = &mut self.session {
                 self.layers.show(ui, theme, s, now);
             }
         });
+        fold(ui, "Outliner", |ui| self.outliner(ui, theme));
         fold(ui, "Auto-shade", |ui| {
             if let Some(s) = &mut self.session {
                 self.shade.show(ui, theme, s, now);

@@ -2,7 +2,8 @@
 //! header: the view's icon and name, a divider, its topic, and a search
 //! pill on the right that opens the quick switcher.
 
-use crate::shell::widgets::paint_kbd;
+use crate::pages::View;
+use crate::shell::widgets::{icon_text, paint_kbd};
 use crate::theme::apply::{icon_font, semibold};
 use crate::theme::{Theme, mix};
 use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, pos2, vec2};
@@ -14,9 +15,47 @@ pub const HEADER_HEIGHT: f32 = 48.0;
 /// Width of the search pill.
 const SEARCH_WIDTH: f32 = 200.0;
 
-/// Draws the header across the top of `ui`. Returns `true` when the search
-/// pill was clicked.
-pub fn show(ui: &mut egui::Ui, theme: &Theme, view_icon: &str, title: &str, topic: &str) -> bool {
+/// Draws the header with the page's views as tabs on the left (for pages
+/// without the sidebar column). Returns whether the search pill was
+/// clicked, and the tab that was clicked.
+pub fn show_tabs(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    views: &[View],
+    current: usize,
+) -> (bool, Option<usize>) {
+    let (bar, pill, search) = bar_and_search(ui, theme);
+    let left = Rect::from_min_max(
+        pos2(bar.left() + 12.0, bar.top()),
+        pos2(pill.left() - 12.0, bar.bottom()),
+    );
+    let mut clicked = None;
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(left)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for (i, view) in views.iter().enumerate() {
+                let mut job = icon_text(view.icon, view.title, theme.font_size);
+                for section in &mut job.sections {
+                    section.format.color = Color32::PLACEHOLDER;
+                }
+                let tab = ui
+                    .add(egui::Button::selectable(i == current, job))
+                    .on_hover_text(view.topic);
+                if tab.clicked() {
+                    clicked = Some(i);
+                }
+            }
+        },
+    );
+    (search, clicked)
+}
+
+/// The bar itself with its shadow line and the search pill on the right.
+/// Returns the bar, the pill and whether the pill was clicked.
+fn bar_and_search(ui: &mut egui::Ui, theme: &Theme) -> (Rect, Rect, bool) {
     let (bar, _) =
         ui.allocate_exact_size(vec2(ui.available_width(), HEADER_HEIGHT), Sense::hover());
     let painter = ui.painter().clone();
@@ -68,6 +107,16 @@ pub fn show(ui: &mut egui::Ui, theme: &Theme, view_icon: &str, title: &str, topi
     for key in ["K", "Ctrl"] {
         right.x = paint_kbd(&painter, theme, key, right).left() - 4.0;
     }
+    (bar, pill, response.clicked())
+}
+
+/// Draws the header across the top of `ui`. Returns `true` when the search
+/// pill was clicked.
+pub fn show(ui: &mut egui::Ui, theme: &Theme, view_icon: &str, title: &str, topic: &str) -> bool {
+    let (bar, pill, clicked) = bar_and_search(ui, theme);
+    let painter = ui.painter().clone();
+    let mid = bar.center().y;
+    let muted = theme.text_muted.0;
 
     // Left side: icon, title, divider, topic (cut short before the pill).
     let mut x = bar.left() + 16.0;
@@ -108,5 +157,5 @@ pub fn show(ui: &mut egui::Ui, theme: &Theme, view_icon: &str, title: &str, topi
         let galley = painter.layout_job(job);
         painter.galley(pos2(x, mid - galley.size().y / 2.0), galley, muted);
     }
-    response.clicked()
+    clicked
 }

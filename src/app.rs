@@ -692,7 +692,9 @@ impl eframe::App for PecchiApp {
                 go_page = rail::show(ui, &ws.theme, &ws.pages, current.page);
             });
         let mut panel_event = user_panel::UserPanelEvent::default();
-        if let Some(page) = ws.pages.iter().find(|p| p.id() == current.page) {
+        if let Some(page) = ws.pages.iter().find(|p| p.id() == current.page)
+            && page.sidebar()
+        {
             let sidebar_fill =
                 apply::with_opacity(ws.theme.sidebar_color(), ws.theme.panel_opacity);
             egui::Panel::left("sidebar")
@@ -762,8 +764,21 @@ impl eframe::App for PecchiApp {
                     if let Some(page) = pages.iter().find(|p| p.id() == current.page)
                         && let Some(view) = page.views().get(current.view)
                     {
-                        search_clicked =
-                            header::show(ui, cx.theme, view.icon, view.title, view.topic);
+                        if page.sidebar() {
+                            search_clicked =
+                                header::show(ui, cx.theme, view.icon, view.title, view.topic);
+                        } else {
+                            // No sidebar: the views are tabs in the header.
+                            let (search, tab) =
+                                header::show_tabs(ui, cx.theme, page.views(), current.view);
+                            search_clicked = search;
+                            if let Some(view) = tab {
+                                *cx.navigate = Some(Location {
+                                    page: current.page,
+                                    view,
+                                });
+                            }
+                        }
                     }
                     // Pages like the skin editor fill the area themselves.
                     let bleed = pages
