@@ -581,7 +581,7 @@ mod tests {
             ..Brush::default()
         };
         s.edit(Instant::now(), |d| {
-            tools::fill(d, 22, 24, shirt.color, false);
+            tools::fill(d, 22, 24, shirt.color, tools::Mirror::default());
             for x in 20..=27 {
                 tools::stamp(d, Tool::Pencil, &belt, x, 30, 0);
             }

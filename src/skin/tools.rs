@@ -85,13 +85,35 @@ pub struct Limit<'a> {
     pub done: Option<&'a mut Selection>,
 }
 
+/// Which mirror copies a dab also paints. They combine: with all three
+/// on, one dab paints up to eight texels.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Mirror {
+    /// Right ↔ left of the model (right arm ↔ left arm, …).
+    pub sym: bool,
+    /// Flipped left ↔ right within the same face.
+    pub h: bool,
+    /// Flipped top ↔ bottom within the same face.
+    pub v: bool,
+}
+
+#[cfg(test)]
+impl Mirror {
+    /// Only the right ↔ left symmetry.
+    pub const SYMMETRY: Mirror = Mirror {
+        sym: true,
+        h: false,
+        v: false,
+    };
+}
+
 /// Brush settings shared by the tools.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Brush {
     /// Square brush, 1..=4 texels wide.
     pub size: u32,
-    /// Also paint the mirrored texel (right arm ↔ left arm, …).
-    pub mirror: bool,
+    /// Which mirrored copies to paint too.
+    pub mirror: Mirror,
     /// How strong the Noise tool varies the colour (0..1).
     pub noise: f32,
     pub color: [u8; 4],
@@ -105,7 +127,7 @@ impl Default for Brush {
     fn default() -> Self {
         Brush {
             size: 1,
-            mirror: false,
+            mirror: Mirror::default(),
             noise: 0.35,
             color: [255, 138, 101, 255],
             step: 16,
@@ -197,16 +219,42 @@ fn dab(doc: &mut SkinDoc, tool: Tool, brush: &Brush, x: u32, y: u32, seed: u64) 
     }
 }
 
-/// (`x`, `y`) and, with `mirrored`, its mirror texel.
-fn with_mirror(doc: &SkinDoc, x: u32, y: u32, mirrored: bool) -> Vec<(u32, u32)> {
+/// (`x`, `y`) and the copies `mirrored` asks for, without repeats.
+fn with_mirror(doc: &SkinDoc, x: u32, y: u32, mirrored: Mirror) -> Vec<(u32, u32)> {
     let mut out = vec![(x, y)];
-    if mirrored
-        && let Some(m) = mirror(doc.model, x, y)
-        && m != (x, y)
-    {
-        out.push(m);
+    // Each mirror copies everything so far, so they combine: H and V
+    // together also give the texel flipped both ways.
+    let add = |out: &mut Vec<(u32, u32)>, f: &dyn Fn(u32, u32) -> Option<(u32, u32)>| {
+        for i in 0..out.len() {
+            if let Some(m) = f(out[i].0, out[i].1)
+                && !out.contains(&m)
+            {
+                out.push(m);
+            }
+        }
+    };
+    if mirrored.h {
+        add(&mut out, &|x, y| flip(doc, x, y, true));
+    }
+    if mirrored.v {
+        add(&mut out, &|x, y| flip(doc, x, y, false));
+    }
+    if mirrored.sym {
+        add(&mut out, &|x, y| mirror(doc.model, x, y));
     }
     out
+}
+
+/// (`x`, `y`) flipped within its face: left ↔ right when `horizontal`,
+/// else top ↔ bottom.
+fn flip(doc: &SkinDoc, x: u32, y: u32, horizontal: bool) -> Option<(u32, u32)> {
+    let t = texel_at(doc.model, x, y)?;
+    let r = face_rect(doc, t);
+    Some(if horizontal {
+        (r.x + r.w - 1 - t.u, y)
+    } else {
+        (x, r.y + r.h - 1 - t.v)
+    })
 }
 
 /// The texture rectangle of the face `t` is on.
@@ -226,7 +274,7 @@ fn hash(seed: u64, x: u32, y: u32) -> u64 {
 /// Fills the area of equal colour around (`x`, `y`) on the active layer
 /// with `color`. The area stays on one face.
 #[cfg(test)]
-pub fn fill(doc: &mut SkinDoc, x: u32, y: u32, color: [u8; 4], mirrored: bool) {
+pub fn fill(doc: &mut SkinDoc, x: u32, y: u32, color: [u8; 4], mirrored: Mirror) {
     fill_in(doc, x, y, color, mirrored, None);
 }
 
@@ -236,7 +284,7 @@ pub fn fill_in(
     x: u32,
     y: u32,
     color: [u8; 4],
-    mirrored: bool,
+    mirrored: Mirror,
     only: Option<&Selection>,
 ) {
     for (sx, sy) in with_mirror(doc, x, y, mirrored) {
@@ -480,7 +528,7 @@ mod tests {
     fn fill_stays_inside_the_selection() {
         let mut d = doc();
         let sel = only(&[(9, 9), (10, 9), (12, 9)]);
-        fill_in(&mut d, 9, 9, [1, 2, 3, 255], false, Some(&sel));
+        fill_in(&mut d, 9, 9, [1, 2, 3, 255], Mirror::default(), Some(&sel));
         // (12, 9) is selected but not connected through the selection.
         assert_eq!(painted(&d), vec![(9, 9), (10, 9)]);
     }
@@ -599,7 +647,7 @@ mod tests {
                 for size in 1..=4 {
                     let mut d = SkinDoc::new("t", model);
                     let b = Brush {
-                        mirror: true,
+                        mirror: Mirror::SYMMETRY,
                         ..brush(size)
                     };
                     stamp(&mut d, Tool::Pencil, &b, x, y, 0);
@@ -620,7 +668,7 @@ mod tests {
     fn mirror_overlap_shades_once() {
         let mut d = doc();
         let b = Brush {
-            mirror: true,
+            mirror: Mirror::SYMMETRY,
             ..brush(4)
         };
         // Middle of the head front: the brush and its mirror overlap.
@@ -674,12 +722,65 @@ mod tests {
     fn mirror_paints_both_arms() {
         let mut d = doc();
         let b = Brush {
-            mirror: true,
+            mirror: Mirror::SYMMETRY,
             ..brush(1)
         };
         stamp(&mut d, Tool::Pencil, &b, 44, 20, 0);
         assert_eq!(at(&d, 0, 44, 20)[3], 255);
         assert_eq!(at(&d, 0, 39, 52)[3], 255);
+    }
+
+    #[test]
+    fn vertical_mirror_flips_within_face() {
+        let mut d = doc();
+        let b = Brush {
+            mirror: Mirror {
+                v: true,
+                ..Mirror::default()
+            },
+            ..brush(1)
+        };
+        // Head front is (8, 8)..(16, 16): row 8 mirrors to row 15.
+        stamp(&mut d, Tool::Pencil, &b, 9, 8, 0);
+        assert_eq!(painted(&d), vec![(9, 8), (9, 15)]);
+    }
+
+    #[test]
+    fn horizontal_and_symmetry_combine() {
+        let mut d = doc();
+        let b = Brush {
+            mirror: Mirror {
+                sym: true,
+                h: true,
+                v: false,
+            },
+            ..brush(1)
+        };
+        // Right arm front is (44, 20)..(48, 32).
+        stamp(&mut d, Tool::Pencil, &b, 44, 21, 0);
+        let (m0, m1) = (
+            mirror(d.model, 44, 21).unwrap(),
+            mirror(d.model, 47, 21).unwrap(),
+        );
+        let mut want = vec![(44, 21), (47, 21), m0, m1];
+        want.sort_unstable();
+        let mut got = painted(&d);
+        got.sort_unstable();
+        assert_eq!(got, want, "one dab, its flip, and both mirrored");
+    }
+
+    #[test]
+    fn mirrored_fill_fills_the_flipped_area_too() {
+        let mut d = doc();
+        // Two separate dots on the head front; the fill starts on one.
+        d.layers[0].pixels.put_pixel(8, 8, Rgba([5, 5, 5, 255]));
+        d.layers[0].pixels.put_pixel(15, 8, Rgba([5, 5, 5, 255]));
+        let h = Mirror {
+            h: true,
+            ..Mirror::default()
+        };
+        fill(&mut d, 8, 8, [1, 2, 3, 255], h);
+        assert_eq!(at(&d, 0, 15, 8), [1, 2, 3, 255]);
     }
 
     #[test]
@@ -693,7 +794,7 @@ mod tests {
     #[test]
     fn fill_stops_at_face_and_colour_edges() {
         let mut d = doc();
-        fill(&mut d, 9, 9, [1, 2, 3, 255], false);
+        fill(&mut d, 9, 9, [1, 2, 3, 255], Mirror::default());
         let painted = d.layers[0].pixels.pixels().filter(|p| p[3] > 0).count();
         assert_eq!(painted, 64, "exactly the head's front");
         // A wall of another colour splits the area.
@@ -701,7 +802,7 @@ mod tests {
         for y in 8..16 {
             d.layers[0].pixels.put_pixel(12, y, Rgba([9, 9, 9, 255]));
         }
-        fill(&mut d, 9, 9, [1, 2, 3, 255], false);
+        fill(&mut d, 9, 9, [1, 2, 3, 255], Mirror::default());
         assert_eq!(at(&d, 0, 11, 15), [1, 2, 3, 255]);
         assert_eq!(at(&d, 0, 13, 9)[3], 0);
         assert_eq!(at(&d, 0, 12, 9), [9, 9, 9, 255]);

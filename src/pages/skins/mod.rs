@@ -8,6 +8,7 @@ mod color;
 mod editor;
 mod layers;
 mod library;
+mod palette_panel;
 mod shade_panel;
 
 use eframe::egui;

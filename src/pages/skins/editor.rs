@@ -32,6 +32,7 @@ use image::RgbaImage;
 use super::canvas;
 use super::color::{self, ColorPicker};
 use super::layers::LayersPanel;
+use super::palette_panel::SavedPalettes;
 use super::shade_panel::ShadePanel;
 use crate::notices::{NoticeKind, Notices};
 use crate::pages::AppContext;
@@ -42,7 +43,7 @@ use crate::skin::select::{self, Combine, Selection};
 use crate::skin::session::{AUTOSAVE_DELAY, Session};
 use crate::skin::tools::{self, Brush, Tool};
 use crate::skin::view3d::{self, Camera, ViewAngle, Visibility};
-use crate::skin::{store, templates};
+use crate::skin::{palettes, store, templates};
 use crate::theme::Theme;
 use crate::theme::apply::icon_font;
 
@@ -175,6 +176,8 @@ pub struct Editor {
     dialog: Option<(NameDialog, String)>,
     layers: LayersPanel,
     shade: ShadePanel,
+    /// The palettes saved in the vault.
+    saved: SavedPalettes,
 }
 
 /// The camera angle buttons, with their keys (like Blockbench's numpad
@@ -305,6 +308,7 @@ impl Editor {
         let now = Instant::now();
         let skins = store::skins_dir(cx.vault);
         let templates = store::templates_dir(cx.vault);
+        self.saved.open(&palettes::dir(&skins));
         self.shortcuts(ui, cx.notices, now);
         if self.texture.is_none() || self.shown.is_none() {
             self.refresh();
@@ -792,11 +796,14 @@ impl Editor {
                 _ => {}
             }
             ui.separator();
-            ui.toggle_value(
-                &mut self.brush.mirror,
-                label(icon::FLIP_HORIZONTAL, "Mirror"),
-            )
-            .on_hover_text("Also paint the other side (right arm ↔ left arm, …)");
+            // Three mirrors that combine; each paints a copy of every dab.
+            let m = &mut self.brush.mirror;
+            ui.toggle_value(&mut m.sym, label(icon::USER_SWITCH, "Mirror"))
+                .on_hover_text("Also paint the other side (right arm ↔ left arm, …)");
+            ui.toggle_value(&mut m.h, sym(icon::FLIP_HORIZONTAL, 16.0))
+                .on_hover_text("Also paint flipped left ↔ right within the face");
+            ui.toggle_value(&mut m.v, sym(icon::FLIP_VERTICAL, 16.0))
+                .on_hover_text("Also paint flipped top ↔ bottom within the face");
         });
     }
 
@@ -1045,6 +1052,11 @@ impl Editor {
                 }
             });
         }
+        ui.add_space(8.0);
+        let session = &self.session;
+        self.saved.show(ui, theme, &mut self.brush.color, || {
+            session.as_ref().map(|s| s.doc.composite())
+        });
     }
 
     /// The big viewport: a bar with the view buttons, the view itself and
@@ -1947,7 +1959,9 @@ mod tests {
         assert!(ed.stroke.is_none());
         // The stroke is one undo step on its own: a later fill isn't part of it.
         let s = ed.session.as_mut().unwrap();
-        s.edit(now, |d| tools::fill(d, 40, 10, [1, 2, 3, 255], false));
+        s.edit(now, |d| {
+            tools::fill(d, 40, 10, [1, 2, 3, 255], tools::Mirror::default())
+        });
         assert!(s.undo(now));
         assert!(s.can_undo(), "the stroke is still there to undo");
     }
