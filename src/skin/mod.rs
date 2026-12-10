@@ -7,3 +7,4 @@ pub mod history;
 pub mod layout;
 pub mod session;
 pub mod store;
+pub mod tools;
