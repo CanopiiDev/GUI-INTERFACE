@@ -36,6 +36,7 @@ use super::shade_panel::ShadePanel;
 use crate::notices::{NoticeKind, Notices};
 use crate::pages::AppContext;
 use crate::shell::widgets::{empty_message, icon_text};
+use crate::skin::doc::SkinDoc;
 use crate::skin::layout::{Face, Model, Part, cuboids, texel_at};
 use crate::skin::select::{self, Combine, Selection};
 use crate::skin::session::{AUTOSAVE_DELAY, Session};
@@ -81,6 +82,15 @@ struct Stroke {
     last_texel: Option<(u32, u32)>,
 }
 
+/// A Line, Rectangle or Move drag: where it started and the skin before
+/// it (redrawn from on every move, so only the final shape stays).
+struct ShapeDrag {
+    from: (u32, u32),
+    base: SkinDoc,
+    /// The selection when a Move started.
+    sel: Selection,
+}
+
 /// How the Select tool picks texels.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SelectMode {
@@ -120,6 +130,11 @@ pub struct Editor {
     pub tool: Tool,
     pub brush: Brush,
     pub camera: Camera,
+    /// Minecraft's base layer / overlay locked: tools don't paint there.
+    pub lock_base: bool,
+    pub lock_outer: bool,
+    /// The Line / Rectangle / Move drag under way.
+    shape: Option<ShapeDrag>,
     /// The 2D view's zoom and pan.
     pub view2d: canvas::View2d,
     pub vis: Visibility,
@@ -715,9 +730,24 @@ impl Editor {
                 "HSL shift: change hue, saturation and lightness of what is painted",
             ),
             (
+                Tool::Line,
+                icon::LINE_SEGMENT,
+                "Line: drag from one end to the other (on the 3D model: on one face)",
+            ),
+            (
+                Tool::Rect,
+                icon::RECTANGLE,
+                "Rectangle: drag from corner to corner (on the 3D model: on one face)",
+            ),
+            (
                 Tool::Select,
                 icon::SELECTION,
                 "Select (Shift adds, Ctrl takes away; the tools then only paint there)",
+            ),
+            (
+                Tool::Move,
+                icon::ARROWS_OUT_CARDINAL,
+                "Move the selected pixels of the active layer",
             ),
         ];
         ui.horizontal(|ui| {
@@ -736,6 +766,15 @@ impl Editor {
             ui.spacing_mut().slider_width = 90.0;
             if self.tool == Tool::Select {
                 self.select_options(ui);
+                return;
+            }
+            if self.tool == Tool::Move {
+                let text = if self.selection.is_empty() {
+                    "Select pixels first, then drag them."
+                } else {
+                    "Drag to move the selected pixels."
+                };
+                ui.label(RichText::new(text).weak());
                 return;
             }
             ui.label("Size");
@@ -889,14 +928,20 @@ impl Editor {
     /// and per body part.
     fn outliner(&mut self, ui: &mut egui::Ui, theme: &Theme) {
         let vis = &mut self.vis;
-        eye_row(ui, theme, &mut vis.base, icon::PERSON, "Base layer");
-        eye_row(
-            ui,
-            theme,
-            &mut vis.overlay,
-            icon::STACK,
-            "Overlay (hat, jacket, …)",
-        );
+        ui.horizontal(|ui| {
+            lock_toggle(ui, &mut self.lock_base, "the base layer");
+            eye_row(ui, theme, &mut vis.base, icon::PERSON, "Base layer");
+        });
+        ui.horizontal(|ui| {
+            lock_toggle(ui, &mut self.lock_outer, "the overlay");
+            eye_row(
+                ui,
+                theme,
+                &mut vis.overlay,
+                icon::STACK,
+                "Overlay (hat, jacket, …)",
+            );
+        });
         ui.separator();
         let names = [
             "Head",
@@ -911,7 +956,7 @@ impl Editor {
         }
         ui.add_space(4.0);
         ui.label(
-            RichText::new("Only changes the view; the exported skin keeps everything.")
+            RichText::new("Eyes only change the view; the exported skin keeps everything. Locks keep the tools off.")
                 .weak()
                 .small(),
         );
@@ -1356,6 +1401,7 @@ impl Editor {
         // Both canvases see the release; only the stroke's own one ends it.
         if self.stroke.is_some_and(|st| st.which == which) {
             self.stroke = None;
+            self.shape = None;
             if let Some(s) = &mut self.session {
                 s.end_stroke();
             }
@@ -1363,6 +1409,41 @@ impl Editor {
     }
 
     /// The Select tool clicked texel `t` (by colour or by block).
+    /// Where tools may paint: the selection (if any) without the locked
+    /// base layer or overlay. `None`: everywhere.
+    fn mask(&self) -> Option<Selection> {
+        let model = self.session.as_ref()?.doc.model;
+        if !self.lock_base && !self.lock_outer {
+            return (!self.selection.is_empty()).then(|| self.selection.clone());
+        }
+        let mut mask = if self.selection.is_empty() {
+            Selection::all(model)
+        } else {
+            self.selection.clone()
+        };
+        let boxes = cuboids(model);
+        let mut locked = Selection::default();
+        for y in 0..64 {
+            for x in 0..64 {
+                if let Some(t) = texel_at(model, x, y) {
+                    let outer = boxes[t.cuboid].overlay;
+                    if (outer && self.lock_outer) || (!outer && self.lock_base) {
+                        locked.insert(x, y);
+                    }
+                }
+            }
+        }
+        mask.combine(&locked, Combine::Subtract);
+        Some(mask)
+    }
+
+    /// Whether the active paint layer is locked.
+    fn layer_locked(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|s| s.doc.layers[s.doc.active.min(s.doc.layers.len() - 1)].locked)
+    }
+
     fn select_at(&mut self, t: (u32, u32), mods: egui::Modifiers) {
         let Some(s) = &self.session else { return };
         let pick = match self.select_mode {
@@ -1394,7 +1475,11 @@ impl Editor {
 
     /// Clears the selected texels on the active layer: one undo step.
     pub fn delete_selection(&mut self, now: Instant) {
-        let sel = &self.selection;
+        if self.layer_locked() {
+            return;
+        }
+        let Some(sel) = self.mask() else { return };
+        let sel = &sel;
         if let Some(s) = &mut self.session
             && !sel.is_empty()
         {
@@ -1404,7 +1489,11 @@ impl Editor {
 
     /// Applies the HSL shift to the whole selection: one undo step.
     pub fn shift_selection(&mut self, now: Instant) {
-        let (sel, shift) = (&self.selection, self.brush.hsl);
+        if self.layer_locked() {
+            return;
+        }
+        let Some(sel) = self.mask() else { return };
+        let (sel, shift) = (&sel, self.brush.hsl);
         if let Some(s) = &mut self.session
             && !sel.is_empty()
         {
@@ -1431,10 +1520,22 @@ impl Editor {
             self.select_at(t, mods);
             return;
         }
-        if matches!(self.tool, Tool::Pencil | Tool::Fill | Tool::Noise) {
+        // A locked layer takes no paint (the tools above only look).
+        if s.doc.layers[s.doc.active.min(s.doc.layers.len() - 1)].locked {
+            return;
+        }
+        if matches!(
+            self.tool,
+            Tool::Pencil | Tool::Fill | Tool::Noise | Tool::Line | Tool::Rect
+        ) {
             remember(&mut self.recent, self.brush.color);
         }
-        let only = (!self.selection.is_empty()).then_some(&self.selection);
+        if self.tool == Tool::Move && self.selection.is_empty() {
+            return;
+        }
+        let mask = self.mask();
+        let only = mask.as_ref();
+        let Some(s) = &mut self.session else { return };
         match self.tool {
             Tool::Fill => {
                 let (color, mirror) = (self.brush.color, self.brush.mirror);
@@ -1451,6 +1552,13 @@ impl Editor {
             }
             _ => {
                 s.begin_stroke();
+                if matches!(self.tool, Tool::Line | Tool::Rect | Tool::Move) {
+                    self.shape = Some(ShapeDrag {
+                        from: t,
+                        base: s.doc.clone(),
+                        sel: self.selection.clone(),
+                    });
+                }
                 self.done = Selection::default();
                 self.stroke = Some(Stroke {
                     which,
@@ -1469,9 +1577,15 @@ impl Editor {
             return;
         }
         st.last_texel = Some(t);
+        let which = st.which;
         self.seed = self.seed.wrapping_add(1);
         let (tool, brush, seed) = (self.tool, self.brush.clone(), self.seed);
-        let only = (!self.selection.is_empty()).then_some(&self.selection);
+        let mask = self.mask();
+        if let Some(shape) = &self.shape {
+            self.redraw_shape(shape.from, t, which, mask.as_ref(), now);
+            return;
+        }
+        let only = mask.as_ref();
         let done = &mut self.done;
         if let Some(s) = &mut self.session {
             s.edit(now, |d| {
@@ -1481,6 +1595,48 @@ impl Editor {
                 };
                 tools::stamp_in(d, tool, &brush, t.0, t.1, seed, &mut limit)
             });
+        }
+    }
+
+    /// Draws the Line / Rectangle from `from` to `to`, or moves the
+    /// selection by the difference, on the skin as it was when the drag
+    /// started.
+    fn redraw_shape(
+        &mut self,
+        from: (u32, u32),
+        to: (u32, u32),
+        which: Which,
+        mask: Option<&Selection>,
+        now: Instant,
+    ) {
+        let (tool, brush) = (self.tool, self.brush.clone());
+        let (Some(shape), Some(s)) = (&self.shape, &mut self.session) else {
+            return;
+        };
+        let model = s.doc.model;
+        let mut moved = None;
+        s.edit(now, |d| {
+            *d = shape.base.clone();
+            // On the 3D model a shape stays on one face.
+            let flat = which == Which::TwoD || tools::same_face(model, from, to);
+            let texels = match tool {
+                Tool::Line if flat => tools::line_texels(from, to),
+                Tool::Rect if flat => tools::rect_texels(from, to),
+                Tool::Move => {
+                    let (dx, dy) = (to.0 as i32 - from.0 as i32, to.1 as i32 - from.1 as i32);
+                    moved = Some(tools::move_selection(d, &shape.sel, dx, dy));
+                    return;
+                }
+                _ => return,
+            };
+            let mut limit = tools::Limit {
+                only: mask,
+                done: None,
+            };
+            tools::draw_shape(d, &texels, &brush, &mut limit);
+        });
+        if let Some(sel) = moved {
+            self.selection = sel;
         }
     }
 
@@ -1601,6 +1757,27 @@ fn eye_row(ui: &mut egui::Ui, theme: &Theme, on: &mut bool, symbol: &str, name: 
 }
 
 /// A panel that folds away with a click on its title.
+/// A lock button: when on, the tools don't paint on `what`.
+fn lock_toggle(ui: &mut egui::Ui, on: &mut bool, what: &str) {
+    let symbol = if *on {
+        icon::LOCK_SIMPLE
+    } else {
+        icon::LOCK_SIMPLE_OPEN
+    };
+    let tip = if *on {
+        format!("Unlock {what}")
+    } else {
+        format!("Lock {what}: tools won't paint on it")
+    };
+    if ui
+        .add(egui::Button::new(sym(symbol, 14.0)).frame(false))
+        .on_hover_text(tip)
+        .clicked()
+    {
+        *on = !*on;
+    }
+}
+
 fn fold(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
     egui::CollapsingHeader::new(RichText::new(title).strong())
         .id_salt(("skin-panel", title))
@@ -1877,6 +2054,127 @@ mod tests {
         ed.delete_selection(now);
         let s = ed.session.as_mut().unwrap();
         assert!(s.undo(now) && !s.can_undo(), "only the setup edit is left");
+    }
+
+    /// Drags `tool` on canvas `which` from texel `a` through `path`.
+    fn drag(ed: &mut Editor, which: Which, a: (u32, u32), path: &[(u32, u32)]) {
+        let now = Instant::now();
+        ed.start(which, Pos2::ZERO, a, egui::Modifiers::NONE, now);
+        for &t in path {
+            ed.continue_stroke(t, now);
+        }
+        ed.release(which);
+    }
+
+    fn px(ed: &Editor, x: u32, y: u32) -> [u8; 4] {
+        ed.session.as_ref().unwrap().doc.layers[0]
+            .pixels
+            .get_pixel(x, y)
+            .0
+    }
+
+    #[test]
+    fn line_tool_draws_one_line_as_one_step() {
+        let (_dir, mut ed) = editor_with_colours();
+        ed.tool = Tool::Line;
+        drag(&mut ed, Which::TwoD, (20, 21), &[(22, 25), (23, 21)]);
+        for x in 20..=23 {
+            assert_eq!(px(&ed, x, 21), ed.brush.color, "x {x}");
+        }
+        assert_eq!(px(&ed, 22, 25)[3], 0, "only the final line stays");
+        let s = ed.session.as_mut().unwrap();
+        let now = Instant::now();
+        assert!(s.undo(now));
+        assert_eq!(
+            s.doc.layers[0].pixels.get_pixel(21, 21)[3],
+            0,
+            "one undo step"
+        );
+    }
+
+    #[test]
+    fn line_in_3d_needs_one_face() {
+        let (_dir, mut ed) = editor_with_colours();
+        ed.tool = Tool::Rect;
+        // Head front (8..16) to the head's left side (16..24): not drawn.
+        drag(&mut ed, Which::ThreeD, (12, 10), &[(18, 12)]);
+        assert_eq!(px(&ed, 12, 10)[3], 0);
+        // In 2D the texture is one flat picture: drawn.
+        drag(&mut ed, Which::TwoD, (12, 10), &[(13, 11)]);
+        assert_eq!(px(&ed, 12, 10), ed.brush.color);
+    }
+
+    #[test]
+    fn move_needs_a_selection_and_an_unlocked_layer() {
+        let (_dir, mut ed) = editor_with_colours();
+        ed.tool = Tool::Move;
+        let steps = |ed: &mut Editor| {
+            let s = ed.session.as_mut().unwrap();
+            let mut n = 0;
+            let now = Instant::now();
+            while s.undo(now) {
+                n += 1;
+            }
+            while s.redo(now) {}
+            n
+        };
+        let before = steps(&mut ed);
+        drag(&mut ed, Which::TwoD, (9, 9), &[(11, 10)]);
+        assert_eq!(
+            px(&ed, 9, 9),
+            [200, 0, 0, 255],
+            "nothing selected: nothing moves"
+        );
+        assert_eq!(steps(&mut ed), before, "and no undo step");
+        ed.selection.insert(9, 9);
+        ed.session.as_mut().unwrap().doc.layers[0].locked = true;
+        drag(&mut ed, Which::TwoD, (9, 9), &[(11, 10)]);
+        assert_eq!(
+            px(&ed, 9, 9),
+            [200, 0, 0, 255],
+            "locked layer: nothing moves"
+        );
+        ed.session.as_mut().unwrap().doc.layers[0].locked = false;
+        drag(&mut ed, Which::TwoD, (9, 9), &[(10, 9), (11, 10)]);
+        assert_eq!(px(&ed, 9, 9)[3], 0);
+        assert_eq!(px(&ed, 11, 10), [200, 0, 0, 255]);
+        assert_eq!(
+            ed.selection.texels(),
+            vec![(11, 10)],
+            "the selection moves along"
+        );
+        assert_eq!(steps(&mut ed), before + 1, "one undo step");
+    }
+
+    #[test]
+    fn locked_layer_is_not_painted() {
+        let (_dir, mut ed) = editor_with_colours();
+        ed.session.as_mut().unwrap().doc.layers[0].locked = true;
+        ed.tool = Tool::Pencil;
+        drag(&mut ed, Which::TwoD, (12, 12), &[(13, 12)]);
+        assert_eq!(px(&ed, 12, 12)[3], 0);
+        ed.tool = Tool::Fill;
+        drag(&mut ed, Which::TwoD, (12, 12), &[]);
+        assert_eq!(px(&ed, 12, 12)[3], 0);
+        ed.select_all();
+        ed.delete_selection(Instant::now());
+        assert_eq!(px(&ed, 9, 9), [200, 0, 0, 255]);
+    }
+
+    #[test]
+    fn locked_outer_is_not_painted() {
+        let (_dir, mut ed) = editor_with_colours();
+        ed.lock_outer = true;
+        ed.tool = Tool::Pencil;
+        drag(&mut ed, Which::TwoD, (41, 9), &[]); // hat front
+        assert_eq!(px(&ed, 41, 9)[3], 0);
+        drag(&mut ed, Which::TwoD, (12, 12), &[]); // head front
+        assert_eq!(px(&ed, 12, 12), ed.brush.color);
+        ed.lock_outer = false;
+        ed.lock_base = true;
+        ed.tool = Tool::Fill;
+        drag(&mut ed, Which::TwoD, (13, 13), &[]);
+        assert_eq!(px(&ed, 13, 13)[3], 0, "base locked: no fill");
     }
 
     #[test]

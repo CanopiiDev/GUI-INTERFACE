@@ -109,7 +109,7 @@ impl LayersPanel {
     fn row(&mut self, ui: &mut egui::Ui, theme: &Theme, s: &mut Session, i: usize, now: Instant) {
         let selected = s.doc.active == i;
         let layer = &s.doc.layers[i];
-        let (visible, shaded) = (layer.visible, layer.shaded);
+        let (visible, shaded, locked) = (layer.visible, layer.shaded, layer.locked);
         let fill = if selected {
             theme.accent.0.gamma_multiply(0.25)
         } else {
@@ -129,6 +129,22 @@ impl LayersPanel {
                         .clicked()
                     {
                         s.edit(now, |d| d.layers[i].visible = !visible);
+                    }
+                    let lock = if locked {
+                        icon::LOCK_SIMPLE
+                    } else {
+                        icon::LOCK_SIMPLE_OPEN
+                    };
+                    if ui
+                        .add(egui::Button::new(sym(lock, 14.0)).frame(false))
+                        .on_hover_text(if locked {
+                            "Unlock"
+                        } else {
+                            "Lock: no tool paints on it"
+                        })
+                        .clicked()
+                    {
+                        s.edit(now, |d| d.layers[i].locked = !locked);
                     }
                     if let Some((at, name)) = &mut self.renaming
                         && *at == i

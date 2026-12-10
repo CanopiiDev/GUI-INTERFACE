@@ -98,6 +98,8 @@ struct LayerMeta {
     visible: bool,
     opacity: f32,
     shaded: bool,
+    #[serde(default)]
+    locked: bool,
 }
 
 impl Meta {
@@ -114,6 +116,7 @@ impl Meta {
                     visible: l.visible,
                     opacity: l.opacity,
                     shaded: l.shaded,
+                    locked: l.locked,
                 })
                 .collect(),
             settings: doc.settings.clone(),
@@ -188,6 +191,7 @@ pub fn load(dir: &Path) -> Result<SkinDoc, String> {
                 visible: l.visible,
                 opacity: l.opacity.clamp(0.0, 1.0),
                 shaded: l.shaded,
+                locked: l.locked,
                 pixels: read_png(&dir.join(format!("layer-{i}.png")))?,
             })
         })
@@ -328,6 +332,7 @@ mod tests {
         top.opacity = 0.75;
         top.shaded = false;
         top.visible = false;
+        top.locked = true;
         top.pixels.put_pixel(20, 20, Rgba([10, 20, 30, 255]));
         d.layers[0]
             .pixels

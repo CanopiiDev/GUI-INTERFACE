@@ -26,6 +26,12 @@ pub enum Tool {
     HslShift,
     /// Picks texels to work on (by colour, lasso or block).
     Select,
+    /// A straight line from where the drag starts to where it ends.
+    Line,
+    /// A rectangle outline between the drag's corners.
+    Rect,
+    /// Drags the selected texels of the active layer.
+    Move,
 }
 
 /// How the HSL shift brush changes a colour.
@@ -186,7 +192,8 @@ fn dab(doc: &mut SkinDoc, tool: Tool, brush: &Brush, x: u32, y: u32, seed: u64) 
                 layer.put_pixel(x, y, Rgba([r, g, b, a]));
             }
         }
-        Tool::Fill | Tool::Eyedropper | Tool::Select => {}
+        // These act on a whole drag or area, not per dab.
+        Tool::Fill | Tool::Eyedropper | Tool::Select | Tool::Line | Tool::Rect | Tool::Move => {}
     }
 }
 
@@ -336,6 +343,93 @@ pub fn recolor(doc: &mut SkinDoc, layer: usize, from: [u8; 3], to: [u8; 3]) {
             h.color = to;
         }
     }
+}
+
+/// The texels on a straight line from `a` to `b`, ends included, one per
+/// step (Bresenham), so it has no doubled corners: pixel art lines.
+pub fn line_texels(a: (u32, u32), b: (u32, u32)) -> Vec<(u32, u32)> {
+    let (mut x, mut y) = (a.0 as i64, a.1 as i64);
+    let (x1, y1) = (b.0 as i64, b.1 as i64);
+    let (dx, dy) = ((x1 - x).abs(), -(y1 - y).abs());
+    let (sx, sy) = ((x1 - x).signum(), (y1 - y).signum());
+    let mut err = dx + dy;
+    let mut out = vec![(x as u32, y as u32)];
+    while (x, y) != (x1, y1) {
+        let e2 = 2 * err;
+        if e2 >= dy {
+            err += dy;
+            x += sx;
+        }
+        if e2 <= dx {
+            err += dx;
+            y += sy;
+        }
+        out.push((x as u32, y as u32));
+    }
+    out
+}
+
+/// The outline of the rectangle with corners `a` and `b` (either way
+/// round), each texel once.
+pub fn rect_texels(a: (u32, u32), b: (u32, u32)) -> Vec<(u32, u32)> {
+    let (x0, x1) = (a.0.min(b.0), a.0.max(b.0));
+    let (y0, y1) = (a.1.min(b.1), a.1.max(b.1));
+    let mut out = Vec::new();
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            if x == x0 || x == x1 || y == y0 || y == y1 {
+                out.push((x, y));
+            }
+        }
+    }
+    out
+}
+
+/// Whether texels `a` and `b` lie on the same face of the same box (a
+/// line or rectangle drawn on the 3D model must stay on one face).
+pub fn same_face(model: super::layout::Model, a: (u32, u32), b: (u32, u32)) -> bool {
+    match (texel_at(model, a.0, a.1), texel_at(model, b.0, b.1)) {
+        (Some(p), Some(q)) => p.cuboid == q.cuboid && p.face == q.face,
+        _ => false,
+    }
+}
+
+/// Paints the brush (colour, size, mirror) on each of `texels`.
+pub fn draw_shape(doc: &mut SkinDoc, texels: &[(u32, u32)], brush: &Brush, limit: &mut Limit) {
+    for &(x, y) in texels {
+        stamp_in(doc, Tool::Pencil, brush, x, y, 0, limit);
+    }
+}
+
+/// Moves the selected texels of the active layer by (`dx`, `dy`): they are
+/// lifted (leaving transparency) and put down where they land on the
+/// skin; what falls off the model is dropped. Returns the moved
+/// selection.
+pub fn move_selection(doc: &mut SkinDoc, sel: &Selection, dx: i32, dy: i32) -> Selection {
+    let active = doc.active.min(doc.layers.len() - 1);
+    let pixels = &mut doc.layers[active].pixels;
+    let lifted: Vec<((u32, u32), Rgba<u8>)> = sel
+        .texels()
+        .into_iter()
+        .map(|(x, y)| ((x, y), *pixels.get_pixel(x, y)))
+        .collect();
+    for &((x, y), _) in &lifted {
+        pixels.put_pixel(x, y, Rgba([0, 0, 0, 0]));
+    }
+    let mut moved = Selection::default();
+    for ((x, y), p) in lifted {
+        let (nx, ny) = (x as i64 + dx as i64, y as i64 + dy as i64);
+        if nx < 0 || ny < 0 || nx >= SKIN as i64 || ny >= SKIN as i64 {
+            continue;
+        }
+        let (nx, ny) = (nx as u32, ny as u32);
+        if texel_at(doc.model, nx, ny).is_none() {
+            continue;
+        }
+        pixels.put_pixel(nx, ny, p);
+        moved.insert(nx, ny);
+    }
+    moved
 }
 
 #[cfg(test)]
@@ -663,5 +757,82 @@ mod tests {
         recolor(&mut d, 0, [10, 20, 30], [200, 0, 0]);
         assert_eq!(at(&d, 0, 9, 9), [200, 0, 0, 255]);
         assert_eq!(d.heights[0].color, [200, 0, 0]);
+    }
+
+    #[test]
+    fn line_is_pixel_perfect() {
+        // No doubled corners: one texel per column for a shallow line.
+        let l = line_texels((20, 20), (27, 23));
+        assert_eq!(l.first(), Some(&(20, 20)));
+        assert_eq!(l.last(), Some(&(27, 23)));
+        assert_eq!(l.len(), 8);
+        for x in 20..=27 {
+            assert_eq!(l.iter().filter(|p| p.0 == x).count(), 1, "column {x}");
+        }
+        assert_eq!(line_texels((5, 5), (5, 5)), vec![(5, 5)]);
+        assert_eq!(line_texels((9, 3), (9, 0)).len(), 4, "backwards too");
+    }
+
+    #[test]
+    fn rect_outline() {
+        let r = rect_texels((22, 22), (25, 24));
+        assert_eq!(r.len(), 2 * 4 + 2 * 3 - 4, "edges only, corners once");
+        assert!(r.contains(&(22, 22)) && r.contains(&(25, 24)) && r.contains(&(22, 24)));
+        assert!(!r.contains(&(23, 23)), "hollow");
+        assert_eq!(
+            rect_texels((25, 24), (22, 22)).len(),
+            r.len(),
+            "either corner first"
+        );
+    }
+
+    #[test]
+    fn line_in_3d_stays_on_one_face() {
+        let m = Model::Classic;
+        assert!(same_face(m, (9, 9), (14, 14)), "head front");
+        assert!(!same_face(m, (14, 9), (17, 9)), "head front and side");
+        assert!(!same_face(m, (9, 9), (0, 0)), "not on the model");
+    }
+
+    #[test]
+    fn draw_shape_paints_with_the_brush() {
+        let mut d = doc();
+        let brush = Brush {
+            color: [9, 8, 7, 255],
+            ..Brush::default()
+        };
+        draw_shape(
+            &mut d,
+            &line_texels((20, 21), (23, 21)),
+            &brush,
+            &mut Limit::default(),
+        );
+        for x in 20..=23 {
+            assert_eq!(d.layers[0].pixels.get_pixel(x, 21).0, [9, 8, 7, 255]);
+        }
+        assert_eq!(d.layers[0].pixels.get_pixel(24, 21)[3], 0);
+    }
+
+    #[test]
+    fn move_selection_moves_pixels_and_selection() {
+        let mut d = doc();
+        let red = Rgba([200, 0, 0, 255]);
+        d.layers[0].pixels.put_pixel(21, 22, red);
+        d.layers[0].pixels.put_pixel(22, 22, red);
+        let mut sel = Selection::default();
+        sel.insert(21, 22);
+        sel.insert(22, 22);
+        let moved = move_selection(&mut d, &sel, 2, 3);
+        assert_eq!(
+            d.layers[0].pixels.get_pixel(21, 22)[3],
+            0,
+            "left behind: empty"
+        );
+        assert_eq!(*d.layers[0].pixels.get_pixel(23, 25), red);
+        assert_eq!(*d.layers[0].pixels.get_pixel(24, 25), red);
+        assert!(moved.contains(23, 25) && moved.contains(24, 25) && !moved.contains(21, 22));
+        // Moving off the model drops what falls off, and nothing else.
+        let gone = move_selection(&mut d, &moved, -60, 0);
+        assert!(gone.is_empty());
     }
 }

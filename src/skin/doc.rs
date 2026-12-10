@@ -23,6 +23,8 @@ pub struct PaintLayer {
     /// Whether Auto-shade may shade this layer's pixels. Off for layers of
     /// hand-shaded work.
     pub shaded: bool,
+    /// Locked: no tool paints on it.
+    pub locked: bool,
     pub pixels: RgbaImage,
 }
 
@@ -34,6 +36,7 @@ impl PaintLayer {
             visible: true,
             opacity: 1.0,
             shaded: true,
+            locked: false,
             pixels: RgbaImage::new(SKIN, SKIN),
         }
     }
