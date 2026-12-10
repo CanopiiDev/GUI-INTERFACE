@@ -8,3 +8,4 @@ pub mod layout;
 pub mod session;
 pub mod store;
 pub mod tools;
+pub mod view3d;
