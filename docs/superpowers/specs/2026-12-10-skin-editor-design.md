@@ -77,13 +77,20 @@ Separately, Pecchi should put a shortcut on the Windows desktop by itself.
   line, noise brush; brush size; noise strength; **mirror** (left↔right
   arms/legs/body halves); colour picker (wheel, RGB/HSL/HSV sliders, hex);
   palette per skin + last-used colours; undo/redo (Ctrl+Z / Ctrl+Y); autosave.
-- **Layout** (Pecchi style, PMCSkin3D arrangement):
-  - top bar: File / Edit / View menus, model switch, undo/redo,
-    3D | 2D | Both, Export;
-  - left column: colour, tools, tool options, palette;
-  - middle: 3D view, 2D view or both side by side; grid toggle; screenshot;
-  - right column: layers, **Auto-shade** button, visibility (base, overlay,
-    body parts).
+- **Layout** (Pecchi style, Blockbench Paint-mode arrangement — changed on
+  the user's request "make the skin editor also like blockbench"; the
+  PMCSkin3D basics stay):
+  - top bar: File / Edit menus, model switch, undo/redo, name, Export;
+  - tool bar under it: the tools in a row, then the chosen tool's options
+    (size, noise/strength, mirror);
+  - middle: one big viewport — the 3D player on a grid floor (red x and
+    blue z axis), or the flat texture; a bar with camera angles (Front,
+    Back, Right, Left, Top, reset; keys 1–5 and 0) and 3D | 2D;
+  - left panel (resizable): the other view ("UV" texture, or the 3D
+    preview), paintable too; an outliner with an eye per layer (base,
+    overlay) and per body part;
+  - right panel (resizable): colour, palette, recent colours, layers,
+    **Auto-shade**.
 
 ### Goals, non-goals, anti-goals
 

@@ -287,6 +287,22 @@ pub fn icon_chip(ui: &mut egui::Ui, theme: &Theme, icon: &str, size: f32) -> Res
 /// icon and a few decorative dots, a title, a line of text and a disabled
 /// "Coming soon" button.
 pub fn empty_state(ui: &mut egui::Ui, theme: &Theme, icon: &str, title: &str, text: &str) {
+    empty_message(ui, theme, icon, title, text);
+    ui.vertical_centered(|ui| {
+        ui.add_enabled(
+            false,
+            egui::Button::new(icon_text(
+                egui_phosphor::regular::LOCK_SIMPLE,
+                "Coming soon",
+                theme.font_size,
+            )),
+        );
+    });
+}
+
+/// The same picture, title and text as [`empty_state`], without the
+/// "Coming soon" button (for views that work but have nothing to show).
+pub fn empty_message(ui: &mut egui::Ui, theme: &Theme, icon: &str, title: &str, text: &str) {
     ui.vertical_centered(|ui| {
         ui.add_space(48.0);
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(120.0), Sense::hover());
@@ -315,14 +331,6 @@ pub fn empty_state(ui: &mut egui::Ui, theme: &Theme, icon: &str, title: &str, te
         ui.set_max_width(420.0);
         ui.label(egui::RichText::new(text).color(theme.text_muted.0));
         ui.add_space(16.0);
-        ui.add_enabled(
-            false,
-            egui::Button::new(icon_text(
-                egui_phosphor::regular::LOCK_SIMPLE,
-                "Coming soon",
-                theme.font_size,
-            )),
-        );
     });
 }
 
