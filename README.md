@@ -25,7 +25,7 @@ This is the **app shell**, laid out like Discord:
 - themes you can edit live, with background images and custom fonts;
 - a profile card that pops up from your avatar.
 
-The other parts show "Coming soon" for now.
+**Skins** works (see [Skin editor](#skin-editor) below); the other parts show "Coming soon" for now.
 
 ![Home](docs/screenshots/home.png)
 
@@ -53,6 +53,67 @@ Pecchi registers itself the normal way for each system: the Run key for your use
 a Launch Agent on macOS and an autostart `.desktop` file on Linux. If you move the program,
 it fixes the entry the next time it starts.
 
+## Skin editor
+
+Open **Skins** in the rail. It has three views:
+
+- **Library**: your skins as small 3D players. Click one to edit it. A PNG you drop into
+  the `skins` folder shows up with an **Import** button.
+- **Editor**: laid out like Blockbench's Paint mode.
+- **Templates**: starting points for new skins. Pecchi ships two plain bases
+  (*Base – Classic* and *Base – Slim*); save your own with **File → Save as template…**.
+
+![Skin editor](docs/screenshots/skin-editor.png)
+
+**The editor**
+
+- **Top bar**: **File** (new empty skin or from a template, open a PNG, save, save as, rename,
+  save as template, export PNG), **Edit** (undo, redo), the arm width (**Classic** 4 px or
+  **Slim** 3 px), undo/redo, the skin's name (• means not saved yet; it saves itself after a
+  second) and **Export PNG**.
+- **Tool bar**: pencil, eraser, fill, colour picker, line, noise brush, and lighter/darker
+  for shading by hand; then the brush size and **Mirror** (paints the other arm or leg too).
+  Fill with `Shift` changes that colour everywhere on the layer.
+- **Viewport**: the player in 3D on a grid floor, or the flat texture (**3D | 2D**). Drag
+  with the right or middle mouse button (or with the left one next to the player) to turn,
+  scroll to zoom. **Front, Back, Right, Left, Top** turn the camera straight to a side.
+- **Left panel**: the other view (the flat texture, "UV", next to the 3D player), which you
+  can paint on too, and the **Outliner**: an eye for the base layer, the overlay (hat,
+  jacket, sleeves, trousers) and each body part. Hiding only changes the view; the exported
+  skin keeps everything.
+- **Right panel**: the colour wheel (with RGB, HSL, HSV and hex), the skin's own **palette**
+  (right-click a colour to remove it or recolour it), recent colours, **Layers** and
+  **Auto-shade**. The side panels fold and can be made wider by dragging their edge.
+
+**Layers** work like in an image editor: add, delete, move up/down, hide, opacity, and
+double-click to rename. A layer can be set not to get Auto-shade (eyes, a logo).
+
+**Auto-shade** shades a flat skin for you: light, shadow, a little texture and a slight
+colour shift (shadows lean cool, light warm). Open it, drag the **sun** around the player in
+the 3D view (or pick *Above*, *Top-left*, *Top-right*, *Front*), and tune *Strength*,
+*Texture* and *Colour shift*; you see the result straight away. Pecchi guesses which areas
+sit higher (a belt over a shirt, a jacket over the body); click an area and use **Higher** /
+**Lower** to correct it. **Apply** keeps it (one undo step), **Cancel** throws it away.
+Your own lighter/darker strokes are kept separately, so they survive every re-shade and
+recolour. **Bake shading…** paints all shading into the layers for good. A dot next to the
+Auto-shade button means you painted since it was applied.
+
+![Auto-shade](docs/screenshots/skin-autoshade.png)
+
+| Keys | What it does |
+|---|---|
+| `Ctrl` + `Z` / `Ctrl` + `Y` (or `Ctrl` + `Shift` + `Z`) | Undo / redo |
+| `Ctrl` + `S` | Save now |
+| `Alt` + click | Pick the colour under the pointer |
+| `1` – `5`, `0` | Camera: front, back, right, left, top; `0` resets |
+
+**Where the files live**: each skin is a folder in `<vault>/skins/<name>/` with `skin.png`
+(the finished skin, ready for Minecraft), one `layer-<n>.png` per layer, `shade.png` and
+`hand.png` (the shading, kept apart from your paint) and `skin.json` (names, settings).
+Templates are the same kind of folder in `<vault>/skins/templates/`.
+
+![Skin library](docs/screenshots/skin-library.png)
+
 ## Download and updates
 
 Every change merged into `main` is built by GitHub and published on the
@@ -69,6 +130,12 @@ Click **Update**: Pecchi downloads the new version, checks it against the
 checksum published with the release, saves your work, replaces itself and
 restarts. Your vault, themes, profile and the "start with my computer"
 setting stay as they are. Click × to be asked again next time.
+
+The first time it starts, Pecchi puts a **Pecchi** shortcut on your desktop and in the
+Start menu (with its icon), so you can find it again. Delete them if you don't want them;
+they are not made again.
+
+After an update, Pecchi tells you once which version it is now ("Pecchi was updated to …").
 
 The `.exe` is not code-signed, so the first time you run it Windows may show
 "Windows protected your PC". Click *More info* → *Run anyway*.
