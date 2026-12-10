@@ -142,24 +142,102 @@ pub fn paint_3d(
     hover: Option<(u32, u32)>,
 ) {
     painter.add(Shape::mesh(view3d::mesh(model, tex, rect, cam, vis)));
-    let Some((x, y)) = hover else { return };
-    let Some(t) = texel_at(model, x, y) else {
-        return;
-    };
     // Only outline a texel on a face the camera can see: one hovered in
     // the 2D view may sit on the far side of the player.
-    if !view3d::visible_faces(model, cam, vis).contains(&(t.cuboid, t.face)) {
-        return;
+    let faces = view3d::visible_faces(model, cam, vis);
+    if let Some(corners) = hover.and_then(|xy| texel_quad(model, cam, rect, &faces, xy)) {
+        painter.add(Shape::closed_line(
+            corners.to_vec(),
+            Stroke::new(2.0, theme.accent.0),
+        ));
+    }
+}
+
+/// The screen corners of texel `xy` on the 3D player, if it lies on one of
+/// the `faces` the camera sees.
+fn texel_quad(
+    model: Model,
+    cam: &Camera,
+    rect: Rect,
+    faces: &[(usize, Face)],
+    (x, y): (u32, u32),
+) -> Option<[Pos2; 4]> {
+    let t = texel_at(model, x, y)?;
+    if !faces.contains(&(t.cuboid, t.face)) {
+        return None;
     }
     let c = cuboids(model)[t.cuboid];
     let (u, v) = (t.u as f32, t.v as f32);
-    let corners = [(u, v), (u + 1.0, v), (u + 1.0, v + 1.0), (u, v + 1.0)]
-        .map(|(fu, fv)| view3d::project(cam, rect, c.face_point(t.face, fu, fv)));
-    painter.add(Shape::closed_line(
-        corners.to_vec(),
-        Stroke::new(2.0, theme.accent.0),
-    ));
+    Some(
+        [(u, v), (u + 1.0, v), (u + 1.0, v + 1.0), (u, v + 1.0)]
+            .map(|(fu, fv)| view3d::project(cam, rect, c.face_point(t.face, fu, fv))),
+    )
 }
+
+/// The colour that marks the area picked for Auto-shade's ↑ / ↓.
+fn mark_color(theme: &Theme) -> Color32 {
+    theme.accent.0.gamma_multiply(0.45)
+}
+
+/// Marks `texels` in the 2D view.
+pub fn paint_marked_2d(
+    painter: &egui::Painter,
+    theme: &Theme,
+    tex_rect: Rect,
+    texels: &[(u32, u32)],
+) {
+    let cell = tex_rect.width() / SKIN as f32;
+    for &(x, y) in texels {
+        let r = Rect::from_min_size(
+            tex_rect.min + vec2(x as f32, y as f32) * cell,
+            egui::Vec2::splat(cell),
+        );
+        painter.rect_filled(r, 0.0, mark_color(theme));
+    }
+}
+
+/// Marks `texels` on the 3D player (where the camera sees them).
+#[allow(clippy::too_many_arguments)]
+pub fn paint_marked_3d(
+    painter: &egui::Painter,
+    theme: &Theme,
+    rect: Rect,
+    model: Model,
+    cam: &Camera,
+    vis: &Visibility,
+    texels: &[(u32, u32)],
+) {
+    let faces = view3d::visible_faces(model, cam, vis);
+    for &xy in texels {
+        if let Some(q) = texel_quad(model, cam, rect, &faces, xy) {
+            painter.add(Shape::convex_polygon(
+                q.to_vec(),
+                mark_color(theme),
+                Stroke::NONE,
+            ));
+        }
+    }
+}
+
+/// The Auto-shade sun: a handle on a circle around the player, with a
+/// faint line to the middle.
+pub fn paint_sun(painter: &egui::Painter, theme: &Theme, rect: Rect, cam: &Camera, sun: [f32; 3]) {
+    let at = view3d::sun_to_screen(cam, rect, sun);
+    let warm = Color32::from_rgb(255, 205, 80);
+    painter.line_segment(
+        [rect.center(), at],
+        Stroke::new(1.0, warm.gamma_multiply(0.5)),
+    );
+    painter.circle_filled(at, SUN_HANDLE, warm);
+    painter.circle_stroke(
+        at,
+        SUN_HANDLE,
+        Stroke::new(2.0, theme.text.0.gamma_multiply(0.6)),
+    );
+}
+
+/// The sun handle's radius.
+pub const SUN_HANDLE: f32 = 10.0;
 
 /// The texel under `pos` on the 3D player.
 pub fn texel_3d(

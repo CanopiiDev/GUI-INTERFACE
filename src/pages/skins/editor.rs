@@ -32,13 +32,14 @@ use image::RgbaImage;
 use super::canvas;
 use super::color::{self, ColorPicker};
 use super::layers::LayersPanel;
+use super::shade_panel::ShadePanel;
 use crate::notices::{NoticeKind, Notices};
 use crate::pages::AppContext;
 use crate::shell::widgets::{empty_message, icon_text};
 use crate::skin::layout::{Face, Model, Part, cuboids, texel_at};
 use crate::skin::session::Session;
 use crate::skin::tools::{self, Brush, Tool};
-use crate::skin::view3d::{Camera, ViewAngle, Visibility};
+use crate::skin::view3d::{self, Camera, ViewAngle, Visibility};
 use crate::skin::{store, templates};
 use crate::theme::Theme;
 use crate::theme::apply::icon_font;
@@ -124,6 +125,7 @@ pub struct Editor {
     seed: u64,
     dialog: Option<(NameDialog, String)>,
     layers: LayersPanel,
+    shade: ShadePanel,
 }
 
 /// The camera angle buttons, with their keys (like Blockbench's numpad
@@ -143,10 +145,18 @@ impl Editor {
     /// Recomputes the finished skin; `true` (and an upload pending) when it
     /// differs from what is shown.
     pub fn refresh(&mut self) -> bool {
-        let img = self
-            .session
-            .as_ref()
-            .map(|s| (s.doc.composite(), s.doc.model));
+        let shade = &mut self.shade;
+        let img = self.session.as_ref().map(|s| {
+            // With the Auto-shade panel open, show its preview.
+            let picture = if shade.open {
+                let mut d = s.doc.clone();
+                d.shade = shade.preview(&s.doc).clone();
+                d.composite()
+            } else {
+                s.doc.composite()
+            };
+            (picture, s.doc.model)
+        });
         if img == self.shown {
             return false;
         }
@@ -200,6 +210,7 @@ impl Editor {
                 self.save_now(notices);
                 self.session = Some(s);
                 self.stroke = None;
+                self.shade.cancel();
             }
             Err(e) => notices.push(NoticeKind::Error, format!("Couldn't open the skin: {e}")),
         }
@@ -543,7 +554,11 @@ impl Editor {
         let tools = [
             (Tool::Pencil, icon::PENCIL_SIMPLE, "Pencil"),
             (Tool::Eraser, icon::ERASER, "Eraser"),
-            (Tool::Fill, icon::PAINT_BUCKET, "Fill"),
+            (
+                Tool::Fill,
+                icon::PAINT_BUCKET,
+                "Fill (Shift: that colour everywhere on the layer)",
+            ),
             (
                 Tool::Eyedropper,
                 icon::EYEDROPPER,
@@ -608,13 +623,12 @@ impl Editor {
         ui.add_space(10.0);
         egui::ScrollArea::vertical()
             .auto_shrink(false)
-            .show(ui, |ui| self.outliner(ui, theme));
+            .show(ui, |ui| fold(ui, "Outliner", |ui| self.outliner(ui, theme)));
     }
 
     /// What the views show, like Blockbench's outliner: an eye per layer
     /// and per body part.
     fn outliner(&mut self, ui: &mut egui::Ui, theme: &Theme) {
-        section(ui, "Outliner");
         let vis = &mut self.vis;
         eye_row(ui, theme, &mut vis.base, icon::PERSON, "Base layer");
         eye_row(
@@ -648,11 +662,27 @@ impl Editor {
     /// too.
     fn right_column(&mut self, ui: &mut egui::Ui, cx: &mut AppContext, now: Instant) {
         let theme: &Theme = cx.theme;
-        section(ui, "Colour");
-        self.picker.show(ui, theme, &mut self.brush.color);
-        ui.add_space(10.0);
-        section(ui, "Palette");
+        // Folding panels, like Blockbench's sidebars.
+        fold(ui, "Colour", |ui| {
+            self.picker.show(ui, theme, &mut self.brush.color);
+        });
+        fold(ui, "Palette", |ui| self.palette(ui, theme, now));
+        fold(ui, "Layers", |ui| {
+            if let Some(s) = &mut self.session {
+                self.layers.show(ui, theme, s, now);
+            }
+        });
+        fold(ui, "Auto-shade", |ui| {
+            if let Some(s) = &mut self.session {
+                self.shade.show(ui, theme, s, now);
+            }
+        });
+    }
+
+    /// The skin's palette and the recent colours.
+    fn palette(&mut self, ui: &mut egui::Ui, theme: &Theme, now: Instant) {
         let mut remove = None;
+        let mut recolour = None;
         let mut add = false;
         if let Some(s) = &self.session {
             ui.horizontal_wrapped(|ui| {
@@ -663,6 +693,14 @@ impl Editor {
                         self.brush.color = c;
                     }
                     r.context_menu(|ui| {
+                        if ui
+                            .button("Recolour to the current colour")
+                            .on_hover_text("Every texel of this colour on the selected layer")
+                            .clicked()
+                        {
+                            recolour = Some(i);
+                            ui.close();
+                        }
                         if ui.button("Remove from palette").clicked() {
                             remove = Some(i);
                             ui.close();
@@ -688,6 +726,13 @@ impl Editor {
                     d.palette.remove(i);
                 });
             }
+            if let Some(i) = recolour {
+                s.edit(now, |d| {
+                    let layer = d.active.min(d.layers.len() - 1);
+                    tools::recolor(d, layer, rgb(d.palette[i]), rgb(color));
+                    d.palette[i] = color;
+                });
+            }
         }
         if !self.recent.is_empty() {
             ui.add_space(8.0);
@@ -700,11 +745,6 @@ impl Editor {
                     }
                 }
             });
-        }
-        ui.add_space(12.0);
-        section(ui, "Layers");
-        if let Some(s) = &mut self.session {
-            self.layers.show(ui, theme, s, now);
         }
     }
 
@@ -851,6 +891,18 @@ impl Editor {
                     &self.vis,
                     hovered,
                 );
+                if self.shade.open {
+                    canvas::paint_marked_3d(
+                        &painter,
+                        theme,
+                        rect,
+                        model,
+                        &self.camera,
+                        &self.vis,
+                        &self.shade.marked,
+                    );
+                    canvas::paint_sun(&painter, theme, rect, &self.camera, self.shade.settings.sun);
+                }
             }
             Which::TwoD => {
                 let Some(tex) = self.texture.as_ref().map(|t| t.id()) else {
@@ -858,6 +910,9 @@ impl Editor {
                 };
                 let tex_rect = canvas::texture_rect(rect);
                 canvas::paint_2d(&painter, theme, tex, tex_rect, model, self.grid, hovered);
+                if self.shade.open {
+                    canvas::paint_marked_2d(&painter, theme, tex_rect, &self.shade.marked);
+                }
             }
         }
     }
@@ -880,22 +935,47 @@ impl Editor {
             Which::ThreeD => canvas::texel_3d(model, &shown, rect, &cam, &vis, pos)
                 .filter(|&(x, y)| texel_at(model, x, y).is_some()),
         };
-        let (pressed, down, released, pos, alt) = ui.input(|i| {
+        let (pressed, down, released, pos, mods) = ui.input(|i| {
             (
                 i.pointer.primary_pressed(),
                 i.pointer.primary_down(),
                 i.pointer.primary_released(),
                 i.pointer.interact_pos(),
-                i.modifiers.alt,
+                i.modifiers,
             )
         });
+        // The Auto-shade sun (3D view, panel open) is grabbed first.
+        let on_sun = which == Which::ThreeD
+            && self.shade.open
+            && pos.is_some_and(|p| {
+                let sun = view3d::sun_to_screen(&cam, rect, self.shade.settings.sun);
+                (p - sun).length() <= canvas::SUN_HANDLE + 4.0
+            });
+        if on_sun && resp.contains_pointer() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+        }
+        if pressed && on_sun && resp.contains_pointer() {
+            self.shade.dragging_sun = true;
+        }
+        if which == Which::ThreeD
+            && self.shade.dragging_sun
+            && down
+            && let Some(p) = pos
+        {
+            self.shade.settings.sun = view3d::sun_from_screen(&cam, rect, p);
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        }
+        if released {
+            self.shade.dragging_sun = false;
+        }
         // Start: on a texel, use the tool; on the 3D background, turn.
         if pressed
+            && !on_sun
             && resp.contains_pointer()
             && let Some(p) = pos
         {
             match map(p) {
-                Some(t) => self.start(which, p, t, alt, now),
+                Some(t) => self.start(which, p, t, mods, now),
                 None if which == Which::ThreeD => self.orbiting = true,
                 None => {}
             }
@@ -957,9 +1037,15 @@ impl Editor {
     }
 
     /// A press on texel `t`.
-    fn start(&mut self, which: Which, p: Pos2, t: (u32, u32), alt: bool, now: Instant) {
+    fn start(&mut self, which: Which, p: Pos2, t: (u32, u32), mods: egui::Modifiers, now: Instant) {
         let Some(s) = &mut self.session else { return };
-        if alt || self.tool == Tool::Eyedropper {
+        // With the Auto-shade panel open a click picks an area to raise or
+        // lower; nothing is painted.
+        if self.shade.open {
+            self.shade.select(&s.doc, t.0, t.1);
+            return;
+        }
+        if mods.alt || self.tool == Tool::Eyedropper {
             if let Some(c) = tools::pick_color(&s.doc, t.0, t.1) {
                 self.brush.color = c;
             }
@@ -974,7 +1060,16 @@ impl Editor {
         match self.tool {
             Tool::Fill => {
                 let (color, mirror) = (self.brush.color, self.brush.mirror);
-                s.edit(now, |d| tools::fill(d, t.0, t.1, color, mirror));
+                let layer = s.doc.active.min(s.doc.layers.len() - 1);
+                let under = s.doc.layers[layer].pixels.get_pixel(t.0, t.1).0;
+                if mods.shift && under[3] > 0 {
+                    // Shift: every texel of that colour on the layer (like
+                    // Blockbench's colour fill). Heights follow the colour.
+                    let from = [under[0], under[1], under[2]];
+                    s.edit(now, |d| tools::recolor(d, layer, from, rgb(color)));
+                } else {
+                    s.edit(now, |d| tools::fill(d, t.0, t.1, color, mirror));
+                }
             }
             Tool::Line => {
                 self.stroke = Some(Stroke {
@@ -1126,9 +1221,23 @@ fn eye_row(ui: &mut egui::Ui, theme: &Theme, on: &mut bool, symbol: &str, name: 
     });
 }
 
+/// A panel that folds away with a click on its title.
+fn fold(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
+    egui::CollapsingHeader::new(RichText::new(title).strong())
+        .id_salt(("skin-panel", title))
+        .default_open(true)
+        .show(ui, body);
+    ui.add_space(4.0);
+}
+
 fn section(ui: &mut egui::Ui, title: &str) {
     ui.label(RichText::new(title).strong());
     ui.add_space(4.0);
+}
+
+/// The colour without its alpha.
+fn rgb(c: [u8; 4]) -> [u8; 3] {
+    [c[0], c[1], c[2]]
 }
 
 /// Puts `c` first in the recent colours.

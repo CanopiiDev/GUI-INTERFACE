@@ -8,6 +8,7 @@ mod color;
 mod editor;
 mod layers;
 mod library;
+mod shade_panel;
 
 use eframe::egui;
 use egui_phosphor::regular as icon;
