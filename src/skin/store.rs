@@ -241,6 +241,21 @@ pub struct SkinEntry {
     pub loose_png: Option<PathBuf>,
 }
 
+/// The finished picture and the arm width of a listed skin, for a
+/// thumbnail: a skin folder's `skin.png` and `skin.json` (not its layers),
+/// or a loose PNG read as an import would read it.
+pub fn preview(entry: &SkinEntry) -> Result<(RgbaImage, Model), String> {
+    if let Some(dir) = &entry.dir {
+        let text = std::fs::read_to_string(dir.join(META)).map_err(|e| format!("{META}: {e}"))?;
+        let meta: Meta = serde_json::from_str(&text).map_err(|e| format!("{META}: {e}"))?;
+        return Ok((read_png(&dir.join("skin.png"))?, meta.model));
+    }
+    let png = entry.loose_png.as_ref().ok_or("nothing to show")?;
+    let bytes = std::fs::read(png).map_err(|e| e.to_string())?;
+    let doc = import_png(&bytes, &entry.name)?;
+    Ok((doc.composite(), doc.model))
+}
+
 /// The skin folders and loose PNGs in `parent`, by name (the `templates`
 /// folder is not a skin).
 pub fn list(parent: &Path) -> Vec<SkinEntry> {
@@ -406,6 +421,37 @@ mod tests {
         export_png(&d, &path).unwrap();
         let png = image::open(&path).unwrap().to_rgba8();
         assert_eq!(png, d.composite());
+    }
+
+    #[test]
+    fn preview_reads_saved_skin_and_loose_png() {
+        let dir = tempfile::tempdir().unwrap();
+        let skin = dir.path().join("Knight");
+        let doc = sample();
+        std::fs::create_dir_all(&skin).unwrap();
+        save(&skin, &doc).unwrap();
+        let entry = SkinEntry {
+            name: "Knight".into(),
+            dir: Some(skin.clone()),
+            loose_png: None,
+        };
+        let (img, model) = preview(&entry).unwrap();
+        assert_eq!(model, Model::Slim);
+        assert_eq!(img, doc.composite());
+        let png = dir.path().join("loose.png");
+        export_png(&doc, &png).unwrap();
+        let loose = SkinEntry {
+            name: "loose".into(),
+            dir: None,
+            loose_png: Some(png),
+        };
+        assert_eq!(preview(&loose).unwrap().0, doc.composite());
+        let broken = SkinEntry {
+            name: "x".into(),
+            dir: Some(dir.path().join("missing")),
+            loose_png: None,
+        };
+        assert!(preview(&broken).is_err());
     }
 
     #[test]

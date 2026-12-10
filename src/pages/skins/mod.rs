@@ -6,23 +6,27 @@
 mod canvas;
 mod color;
 mod editor;
+mod layers;
+mod library;
 
 use eframe::egui;
 use egui_phosphor::regular as icon;
 
 use crate::notices::Notices;
-use crate::pages::{AppContext, Location, Page, PageId, SKIN_VIEWS, View};
-use crate::shell::widgets::empty_message;
+use crate::pages::{AppContext, Page, PageId, SKIN_VIEWS, View};
 
 pub use editor::Editor;
 
 /// Index of the Editor in [`SKIN_VIEWS`].
 pub const EDITOR_VIEW: usize = 1;
+/// Index of Templates in [`SKIN_VIEWS`].
+pub const TEMPLATES_VIEW: usize = 2;
 
 /// The Skins page.
 #[derive(Default)]
 pub struct SkinsPage {
     pub editor: Editor,
+    library: library::Library,
 }
 
 impl Page for SkinsPage {
@@ -53,19 +57,12 @@ impl Page for SkinsPage {
             self.editor.ui(ui, cx);
             return;
         }
-        let v = &SKIN_VIEWS[view.min(SKIN_VIEWS.len() - 1)];
-        empty_message(ui, cx.theme, v.icon, v.title, v.topic);
-        ui.vertical_centered(|ui| {
-            if ui
-                .button(editor::label(icon::PAINT_BRUSH, "Open the editor"))
-                .clicked()
-            {
-                *cx.navigate = Some(Location {
-                    page: PageId::Skins,
-                    view: EDITOR_VIEW,
-                });
-            }
-        });
+        let shelf = if view == TEMPLATES_VIEW {
+            library::Shelf::Templates
+        } else {
+            library::Shelf::Skins
+        };
+        self.library.ui(ui, cx, &mut self.editor, shelf);
     }
 }
 

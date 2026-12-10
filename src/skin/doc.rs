@@ -211,6 +211,53 @@ impl SkinDoc {
 }
 
 /// `rgb` made lighter or darker by `light` and shifted toward blue
+/// Moves layer `from` to position `to` (both bottom-first indices). The
+/// selected layer and the height overrides follow their layers. Does
+/// nothing when either index is out of range.
+pub fn move_layer(doc: &mut SkinDoc, from: usize, to: usize) {
+    let n = doc.layers.len();
+    if from >= n || to >= n || from == to {
+        return;
+    }
+    let layer = doc.layers.remove(from);
+    doc.layers.insert(to, layer);
+    // Where the layer that was at `i` is now.
+    let moved = |i: usize| {
+        if i == from {
+            to
+        } else if from < to && i > from && i <= to {
+            i - 1
+        } else if to < from && i >= to && i < from {
+            i + 1
+        } else {
+            i
+        }
+    };
+    doc.active = moved(doc.active);
+    for h in &mut doc.heights {
+        h.layer = moved(h.layer);
+    }
+}
+
+/// Deletes layer `i`, unless it is the only one. Its height overrides go
+/// with it; the selection stays on the same layer where it can.
+pub fn remove_layer(doc: &mut SkinDoc, i: usize) {
+    if doc.layers.len() <= 1 || i >= doc.layers.len() {
+        return;
+    }
+    doc.layers.remove(i);
+    doc.heights.retain(|h| h.layer != i);
+    for h in &mut doc.heights {
+        if h.layer > i {
+            h.layer -= 1;
+        }
+    }
+    if doc.active > i {
+        doc.active -= 1;
+    }
+    doc.active = doc.active.min(doc.layers.len() - 1);
+}
+
 /// (negative `hue`) or yellow (positive), in HSL.
 pub fn apply_light(rgb: [u8; 3], light: i8, hue: i8) -> [u8; 3] {
     if light == 0 && hue == 0 {
@@ -292,6 +339,64 @@ pub fn hsl_to_rgb(h: f32, s: f32, l: f32) -> [u8; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn named(names: &[&str]) -> SkinDoc {
+        let mut d = SkinDoc::new("t", Model::Classic);
+        d.layers = names.iter().map(|n| PaintLayer::new(*n)).collect();
+        d
+    }
+
+    fn names(d: &SkinDoc) -> Vec<&str> {
+        d.layers.iter().map(|l| l.name.as_str()).collect()
+    }
+
+    #[test]
+    fn layer_move_keeps_active_layer_selected() {
+        let mut d = named(&["A", "B", "C"]);
+        d.active = 0;
+        d.heights.push(HeightOverride {
+            layer: 1,
+            color: [1, 2, 3],
+            height: 2,
+        });
+        move_layer(&mut d, 0, 2);
+        assert_eq!(names(&d), ["B", "C", "A"]);
+        assert_eq!(d.active, 2, "the moved layer stays selected");
+        assert_eq!(d.heights[0].layer, 0, "B's height override follows B");
+        d.active = 0; // B
+        move_layer(&mut d, 2, 0);
+        assert_eq!(names(&d), ["A", "B", "C"]);
+        assert_eq!(d.active, 1, "B is still the selected layer");
+        move_layer(&mut d, 1, 9);
+        assert_eq!(names(&d), ["A", "B", "C"], "out of range does nothing");
+    }
+
+    #[test]
+    fn remove_layer_keeps_the_last_one_and_fixes_indices() {
+        let mut d = named(&["A", "B", "C"]);
+        d.active = 2;
+        d.heights = vec![
+            HeightOverride {
+                layer: 0,
+                color: [0; 3],
+                height: 1,
+            },
+            HeightOverride {
+                layer: 2,
+                color: [0; 3],
+                height: 1,
+            },
+        ];
+        remove_layer(&mut d, 0);
+        assert_eq!(names(&d), ["B", "C"]);
+        assert_eq!(d.active, 1, "C stays selected");
+        assert_eq!(d.heights.len(), 1, "A's override is gone");
+        assert_eq!(d.heights[0].layer, 1);
+        remove_layer(&mut d, 1);
+        assert_eq!(d.active, 0);
+        remove_layer(&mut d, 0);
+        assert_eq!(names(&d), ["B"], "the last layer stays");
+    }
 
     fn layer(name: &str, color: [u8; 4]) -> PaintLayer {
         let mut l = PaintLayer::new(name);

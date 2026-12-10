@@ -31,14 +31,15 @@ use image::RgbaImage;
 
 use super::canvas;
 use super::color::{self, ColorPicker};
+use super::layers::LayersPanel;
 use crate::notices::{NoticeKind, Notices};
 use crate::pages::AppContext;
 use crate::shell::widgets::{empty_message, icon_text};
 use crate::skin::layout::{Face, Model, Part, cuboids, texel_at};
 use crate::skin::session::Session;
-use crate::skin::store;
 use crate::skin::tools::{self, Brush, Tool};
 use crate::skin::view3d::{Camera, ViewAngle, Visibility};
+use crate::skin::{store, templates};
 use crate::theme::Theme;
 use crate::theme::apply::icon_font;
 
@@ -122,6 +123,7 @@ pub struct Editor {
     /// Varies the Noise tool from dab to dab.
     seed: u64,
     dialog: Option<(NameDialog, String)>,
+    layers: LayersPanel,
 }
 
 /// The camera angle buttons, with their keys (like Blockbench's numpad
@@ -416,6 +418,12 @@ impl Editor {
                 ui.close();
             }
             ui.menu_button("From template", |ui| {
+                if let Err(e) = templates::ensure_builtin(templates) {
+                    notices.push(
+                        NoticeKind::Error,
+                        format!("Couldn't write the built-in templates: {e}"),
+                    );
+                }
                 let list = store::list(templates);
                 if list.is_empty() {
                     ui.label(RichText::new("No templates yet").weak());
@@ -692,6 +700,11 @@ impl Editor {
                     }
                 }
             });
+        }
+        ui.add_space(12.0);
+        section(ui, "Layers");
+        if let Some(s) = &mut self.session {
+            self.layers.show(ui, theme, s, now);
         }
     }
 
@@ -1087,7 +1100,7 @@ pub fn label(symbol: &str, text: &str) -> egui::text::LayoutJob {
 }
 
 /// An icon on its own, in the icon font.
-fn sym(symbol: &str, size: f32) -> RichText {
+pub fn sym(symbol: &str, size: f32) -> RichText {
     RichText::new(symbol).font(icon_font(size))
 }
 
