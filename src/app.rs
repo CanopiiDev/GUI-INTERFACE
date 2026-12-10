@@ -551,6 +551,14 @@ impl eframe::App for PecchiApp {
         let ctx = ui.ctx().clone();
         self.notices.retain_fresh(Instant::now());
         self.handle_update(&ctx);
+        // Closing mid-update could leave Pecchi half-replaced: wait for it.
+        if self.updater.is_busy() && ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.notices.push(
+                NoticeKind::Info,
+                "Pecchi is updating and will restart in a moment.",
+            );
+        }
         self.sync_look(&ctx);
         self.window_size = ctx
             .input(|i| i.viewport().inner_rect)

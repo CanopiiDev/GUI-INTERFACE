@@ -125,9 +125,15 @@ pub fn newer_release(json: &str, current: &str) -> Result<Option<Release>, Strin
 }
 
 /// An HTTP client with timeouts, so a dead connection can't hang forever.
-/// It follows the system's proxy settings (`HTTPS_PROXY` and friends).
+/// It trusts the computer's own certificates (so antivirus HTTPS scanning
+/// works) and follows proxy environment variables (`HTTPS_PROXY` and
+/// friends; not the Windows proxy setting).
 fn agent() -> ureq::Agent {
+    let tls = ureq::tls::TlsConfig::builder()
+        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+        .build();
     ureq::Agent::config_builder()
+        .tls_config(tls)
         .timeout_connect(Some(Duration::from_secs(15)))
         .timeout_per_read(Some(Duration::from_secs(30)))
         .build()
@@ -215,9 +221,25 @@ pub fn download(release: &Release, dest: &Path) -> Result<(), String> {
 pub fn install(new_exe: &Path) -> Result<PathBuf, String> {
     // Read the path first: on Linux it reads "(deleted)" after the swap.
     let exe = std::env::current_exe().map_err(|e| format!("couldn't find Pecchi itself: {e}"))?;
-    self_replace::self_replace(new_exe).map_err(|e| format!("couldn't replace Pecchi: {e}"))?;
-    let _ = std::fs::remove_file(new_exe);
+    install_with(&exe, new_exe, |new| self_replace::self_replace(new))?;
     Ok(exe)
+}
+
+/// [`install`] with the swap passed in (tests use a fake one). If the swap
+/// fails after moving the program away, the new (already verified) version
+/// is copied into its place, so Pecchi never disappears. The download is
+/// removed either way.
+fn install_with(
+    exe: &Path,
+    new_exe: &Path,
+    replace: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> Result<(), String> {
+    let result = replace(new_exe).map_err(|e| format!("couldn't replace Pecchi: {e}"));
+    if result.is_err() && !exe.exists() {
+        let _ = std::fs::copy(new_exe, exe);
+    }
+    let _ = std::fs::remove_file(new_exe);
+    result
 }
 
 /// Starts the (new) program at `exe`; the caller then closes this one.
@@ -298,6 +320,50 @@ mod tests {
             exe_size: size,
             sha_url: format!("{base}/sha"),
         }
+    }
+
+    #[test]
+    fn agent_trusts_the_system_certificates() {
+        // Antivirus programs that scan HTTPS add their own certificate to
+        // Windows; the bundled list wouldn't know it and every check would
+        // fail silently.
+        assert!(matches!(
+            agent().config().tls_config().root_certs(),
+            ureq::tls::RootCerts::PlatformVerifier
+        ));
+    }
+
+    #[test]
+    fn failed_install_restores_the_program() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("pecchi.exe");
+        let new_exe = dir.path().join("pecchi-update.exe");
+        std::fs::write(&exe, b"old").unwrap();
+        std::fs::write(&new_exe, b"new").unwrap();
+        // The swap moved the program away, then failed.
+        let err = install_with(&exe, &new_exe, |_| {
+            std::fs::remove_file(&exe)?;
+            Err(std::io::Error::other("blocked by antivirus"))
+        })
+        .unwrap_err();
+        assert!(err.contains("blocked by antivirus"), "{err}");
+        assert_eq!(std::fs::read(&exe).unwrap(), b"new");
+        assert!(!new_exe.exists(), "the download is cleaned up");
+    }
+
+    #[test]
+    fn failed_install_keeps_a_program_still_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("pecchi.exe");
+        let new_exe = dir.path().join("pecchi-update.exe");
+        std::fs::write(&exe, b"old").unwrap();
+        std::fs::write(&new_exe, b"new").unwrap();
+        let err = install_with(&exe, &new_exe, |_| {
+            Err(std::io::Error::other("access denied"))
+        });
+        assert!(err.is_err());
+        assert_eq!(std::fs::read(&exe).unwrap(), b"old");
+        assert!(!new_exe.exists());
     }
 
     #[test]

@@ -33,12 +33,20 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       # major.minor from Cargo.toml, plus this workflow's run number, so every
-      # build gets a higher version without anyone editing a file.
+      # build gets a higher version without anyone editing a file. (Renaming
+      # this workflow file restarts the run number: versions would go down.)
+      # A version the app can't read would silently stop updates, so a bad
+      # one fails the run instead.
       - name: Pick the version
         run: |
-          base=$(sed -n 's/^version = "\([0-9]*\.[0-9]*\)\.[0-9]*"/\1/p' Cargo.toml | head -n 1)
-          echo "PECCHI_VERSION=${base}.${{ github.run_number }}" >> "$GITHUB_ENV"
-          echo "Version: ${base}.${{ github.run_number }}"
+          base=$(tr -d '\r' < Cargo.toml | sed -n 's/^version = "\([0-9]*\.[0-9]*\)\.[0-9]*"/\1/p' | head -n 1)
+          version="${base}.${{ github.run_number }}"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Can't make a version from Cargo.toml (got '$version')"
+            exit 1
+          fi
+          echo "PECCHI_VERSION=$version" >> "$GITHUB_ENV"
+          echo "Version: $version"
 
       - name: Test
         run: cargo test
