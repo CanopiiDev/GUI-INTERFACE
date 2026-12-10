@@ -20,6 +20,12 @@ pub struct Camera {
     pub pitch: f32,
     /// 1 = the player fills 80 % of the view's height.
     pub zoom: f32,
+    /// How far the model is moved from the middle of the view (points).
+    pub pan: egui::Vec2,
+    /// The zoom being eased toward, and the point (from the view's
+    /// middle) that stays put while zooming.
+    target: f32,
+    anchor: egui::Vec2,
 }
 
 impl Default for Camera {
@@ -28,8 +34,46 @@ impl Default for Camera {
             yaw: 0.35,
             pitch: 0.15,
             zoom: 1.0,
+            pan: egui::Vec2::ZERO,
+            target: 1.0,
+            anchor: egui::Vec2::ZERO,
         }
     }
+}
+
+/// The zoom range of both views.
+pub const ZOOM_MIN: f32 = 0.3;
+pub const ZOOM_MAX: f32 = 12.0;
+
+/// Moves `zoom` one frame (`dt` seconds) toward `target`, keeping the
+/// point `anchor` (from the view's middle) in place by moving `pan`.
+/// Returns whether it is still moving (then the view needs another frame;
+/// once settled it needs none, so an idle view costs nothing).
+pub fn ease_zoom(
+    zoom: &mut f32,
+    pan: &mut egui::Vec2,
+    target: f32,
+    anchor: egui::Vec2,
+    dt: f32,
+) -> bool {
+    if (*zoom - target).abs() <= target * 0.002 {
+        if *zoom != target {
+            set_zoom(zoom, pan, target, anchor);
+        }
+        return false;
+    }
+    // About 90 % of the way in a fifth of a second, whatever the frame
+    // rate.
+    let k = 1.0 - (-dt.clamp(0.0, 0.1) * 12.0).exp();
+    set_zoom(zoom, pan, *zoom + (target - *zoom) * k, anchor);
+    true
+}
+
+/// Sets `zoom` to `to`, moving `pan` so `anchor` stays in place.
+fn set_zoom(zoom: &mut f32, pan: &mut egui::Vec2, to: f32, anchor: egui::Vec2) {
+    let f = to / *zoom;
+    *pan = anchor - (anchor - *pan) * f;
+    *zoom = to;
 }
 
 impl Camera {
@@ -48,14 +92,27 @@ impl Camera {
             ViewAngle::Back => (PI, 0.0),
             ViewAngle::Right => (FRAC_PI_2, 0.0),
             ViewAngle::Left => (-FRAC_PI_2, 0.0),
-            // As far over the top as `orbit` allows.
+            // As far over the top (or under) as `orbit` allows.
             ViewAngle::Top => (0.0, 1.4),
+            ViewAngle::Bottom => (0.0, -1.4),
         };
     }
 
-    /// Zooms by `factor` (above 1 zooms in), within 0.5..4.
-    pub fn zoom_by(&mut self, factor: f32) {
-        self.zoom = (self.zoom * factor).clamp(0.5, 4.0);
+    /// Starts easing the zoom by `factor`, keeping the point `anchor`
+    /// (from the view's middle, e.g. under the pointer) in place.
+    pub fn zoom_toward(&mut self, factor: f32, anchor: egui::Vec2) {
+        self.target = (self.target * factor).clamp(ZOOM_MIN, ZOOM_MAX);
+        self.anchor = anchor;
+    }
+
+    /// Moves the zoom one frame; `true` while it is still moving.
+    pub fn step(&mut self, dt: f32) -> bool {
+        ease_zoom(&mut self.zoom, &mut self.pan, self.target, self.anchor, dt)
+    }
+
+    /// Moves the model by `delta` points.
+    pub fn pan_by(&mut self, delta: egui::Vec2) {
+        self.pan += delta;
     }
 }
 
@@ -67,6 +124,7 @@ pub enum ViewAngle {
     Right,
     Left,
     Top,
+    Bottom,
 }
 
 /// Which parts of the model are shown (view only; export is unaffected).
@@ -140,7 +198,12 @@ fn scale(cam: &Camera, rect: Rect) -> f32 {
 /// Where model point `p` appears in `rect`.
 pub fn project(cam: &Camera, rect: Rect, p: [f32; 3]) -> Pos2 {
     let v = to_view(cam, p);
-    rect.center() + vec2(v[0], -v[1]) * scale(cam, rect)
+    middle(cam, rect) + vec2(v[0], -v[1]) * scale(cam, rect)
+}
+
+/// Where the model's middle appears: the view's middle, moved by the pan.
+fn middle(cam: &Camera, rect: Rect) -> Pos2 {
+    rect.center() + cam.pan
 }
 
 /// The boxes and faces facing the camera, in drawing order (far to near,
@@ -214,7 +277,7 @@ pub fn pick(
 ) -> Option<(u32, u32)> {
     // The pointer's ray, straight into the screen, in model space.
     let s = scale(cam, rect);
-    let off = (pos - rect.center()) / s;
+    let off = (pos - middle(cam, rect)) / s;
     let origin = to_model(cam, [off.x, -off.y, -1000.0]);
     let dir = turn_back(cam, [0.0, 0.0, 1.0]);
     let mut best: Option<(f32, (u32, u32))> = None;
@@ -316,7 +379,7 @@ pub fn visible_in_polygon(
 /// The sun direction for a handle dragged to `pos`: the sun sits on a
 /// sphere around the model, on the viewer's side.
 pub fn sun_from_screen(cam: &Camera, rect: Rect, pos: Pos2) -> [f32; 3] {
-    let off = (pos - rect.center()) / sun_radius(rect);
+    let off = (pos - middle(cam, rect)) / sun_radius(rect);
     let (x, y) = (off.x, -off.y);
     let len2 = x * x + y * y;
     let v = if len2 >= 1.0 {
@@ -331,7 +394,7 @@ pub fn sun_from_screen(cam: &Camera, rect: Rect, pos: Pos2) -> [f32; 3] {
 /// Where the sun handle for direction `sun` is drawn.
 pub fn sun_to_screen(cam: &Camera, rect: Rect, sun: [f32; 3]) -> Pos2 {
     let v = turn(cam, super::doc::normalize(sun));
-    rect.center() + vec2(v[0], -v[1]) * sun_radius(rect)
+    middle(cam, rect) + vec2(v[0], -v[1]) * sun_radius(rect)
 }
 
 #[cfg(test)]
@@ -352,6 +415,7 @@ mod tests {
             (Right, Face::Right, [Face::Left, Face::Front, Face::Top]),
             (Left, Face::Left, [Face::Right, Face::Back, Face::Top]),
             (Top, Face::Top, [Face::Bottom, Face::Back, Face::Left]),
+            (Bottom, Face::Bottom, [Face::Top, Face::Back, Face::Left]),
         ] {
             let mut cam = Camera {
                 zoom: 2.0,
@@ -371,7 +435,7 @@ mod tests {
         Camera {
             yaw: 0.0,
             pitch: 0.0,
-            zoom: 1.0,
+            ..Camera::default()
         }
     }
 
@@ -430,7 +494,7 @@ mod tests {
         let turned = Camera {
             yaw: 0.6,
             pitch: 0.4,
-            zoom: 1.0,
+            ..Camera::default()
         };
         let faces = visible_faces(Model::Classic, &turned, &Visibility::default());
         // Three sides of a box show from a corner view.
@@ -521,5 +585,80 @@ mod tests {
             t.iter()
                 .all(|&(x, y)| (8..16).contains(&x) && (8..16).contains(&y))
         );
+    }
+
+    fn rect() -> Rect {
+        Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 400.0))
+    }
+
+    #[test]
+    fn zoom_keeps_point_under_pointer() {
+        let mut cam = front();
+        let r = rect();
+        let pointer = pos2(250.0, 120.0);
+        let before = pick(
+            Model::Classic,
+            &solid(),
+            r,
+            &cam,
+            &Visibility::default(),
+            pointer,
+        );
+        assert!(before.is_some());
+        cam.zoom_toward(2.0, pointer - r.center());
+        while cam.step(1.0 / 60.0) {}
+        assert!((cam.zoom - 2.0).abs() < 1e-4);
+        let after = pick(
+            Model::Classic,
+            &solid(),
+            r,
+            &cam,
+            &Visibility::default(),
+            pointer,
+        );
+        assert_eq!(before, after, "the texel under the pointer stays");
+    }
+
+    #[test]
+    fn zoom_eases_and_stops() {
+        let mut cam = front();
+        cam.zoom_toward(3.0, vec2(0.0, 0.0));
+        assert!(cam.step(1.0 / 60.0), "moving");
+        assert!(cam.zoom > 1.0 && cam.zoom < 3.0, "partway: {}", cam.zoom);
+        let mut frames = 0;
+        while cam.step(1.0 / 60.0) {
+            frames += 1;
+            assert!(frames < 120, "settles within two seconds");
+        }
+        assert!(!cam.step(1.0 / 60.0), "then stays still (no repaints)");
+        cam.zoom_toward(1000.0, vec2(0.0, 0.0));
+        while cam.step(1.0 / 60.0) {}
+        assert!(cam.zoom <= 12.0, "within range");
+    }
+
+    #[test]
+    fn pick_follows_pan_and_zoom() {
+        let mut cam = front();
+        let r = rect();
+        let p = pos2(200.0, 150.0);
+        let t = pick(Model::Classic, &solid(), r, &cam, &Visibility::default(), p);
+        cam.pan_by(vec2(30.0, -20.0));
+        let moved = pick(
+            Model::Classic,
+            &solid(),
+            r,
+            &cam,
+            &Visibility::default(),
+            p + vec2(30.0, -20.0),
+        );
+        assert_eq!(t, moved, "the model moved with the pan");
+        let model_point = [0.0, 20.0, -4.0];
+        let s = project(&cam, r, model_point);
+        assert_eq!(s, project(&front(), r, model_point) + vec2(30.0, -20.0));
+    }
+
+    /// A skin with every texel opaque.
+    fn solid() -> RgbaImage {
+        RgbaImage::from_pixel(SKIN, SKIN, image::Rgba([255, 255, 255, 255]))
     }
 }

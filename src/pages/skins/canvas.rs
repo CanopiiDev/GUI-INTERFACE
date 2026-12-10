@@ -17,6 +17,56 @@ pub fn texture_rect(area: Rect) -> Rect {
     Rect::from_center_size(area.center(), egui::Vec2::splat(cell * SKIN as f32))
 }
 
+/// The 2D view's zoom and pan (1 = the texture fits the view).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct View2d {
+    pub zoom: f32,
+    /// How far the texture is moved from the middle (points).
+    pub pan: egui::Vec2,
+    /// The zoom being eased toward, and the point that stays put.
+    target: f32,
+    anchor: egui::Vec2,
+}
+
+impl Default for View2d {
+    fn default() -> Self {
+        View2d {
+            zoom: 1.0,
+            pan: egui::Vec2::ZERO,
+            target: 1.0,
+            anchor: egui::Vec2::ZERO,
+        }
+    }
+}
+
+impl View2d {
+    /// Starts easing the zoom by `factor`, keeping the point `anchor`
+    /// (from the view's middle, e.g. under the pointer) in place.
+    pub fn zoom_toward(&mut self, factor: f32, anchor: egui::Vec2) {
+        self.target = (self.target * factor).clamp(1.0, view3d::ZOOM_MAX);
+        self.anchor = anchor;
+    }
+
+    /// Moves the zoom one frame; `true` while it is still moving.
+    pub fn step(&mut self, dt: f32) -> bool {
+        view3d::ease_zoom(&mut self.zoom, &mut self.pan, self.target, self.anchor, dt)
+    }
+
+    /// Moves the texture by `delta` points.
+    pub fn pan_by(&mut self, delta: egui::Vec2) {
+        self.pan += delta;
+    }
+}
+
+/// Where the texture is drawn in `area` with `view`'s zoom and pan.
+pub fn texture_rect_in(area: Rect, view: &View2d) -> Rect {
+    let fit = texture_rect(area);
+    if *view == View2d::default() {
+        return fit;
+    }
+    Rect::from_center_size(area.center() + view.pan, fit.size() * view.zoom)
+}
+
 /// The texel under `pos` in the 2D view (inside `tex_rect`), if any.
 pub fn texel_2d(tex_rect: Rect, pos: Pos2) -> Option<(u32, u32)> {
     if !tex_rect.contains(pos) {
@@ -362,6 +412,35 @@ mod theme {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zoom_2d_keeps_texel_under_pointer() {
+        let area = Rect::from_min_size(pos2(0.0, 0.0), vec2(500.0, 400.0));
+        let mut view = View2d::default();
+        assert_eq!(texture_rect_in(area, &view), texture_rect(area), "1 = fit");
+        let pointer = pos2(310.0, 143.0); // mid-texel, not on a boundary
+        let before = texel_2d(texture_rect_in(area, &view), pointer);
+        view.zoom_toward(4.0, pointer - area.center());
+        while view.step(1.0 / 60.0) {}
+        let after = texel_2d(texture_rect_in(area, &view), pointer);
+        assert_eq!(before, after);
+        assert!(
+            (texture_rect_in(area, &view).width() - texture_rect(area).width() * 4.0).abs() < 0.5
+        );
+        view.pan_by(vec2(12.0, 0.0));
+        assert_eq!(
+            texture_rect_in(area, &view).min.x,
+            texture_rect_in(
+                area,
+                &View2d {
+                    pan: view.pan - vec2(12.0, 0.0),
+                    ..view
+                }
+            )
+            .min
+            .x + 12.0
+        );
+    }
 
     #[test]
     fn lasso_2d_works_in_texels() {

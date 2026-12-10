@@ -120,6 +120,8 @@ pub struct Editor {
     pub tool: Tool,
     pub brush: Brush,
     pub camera: Camera,
+    /// The 2D view's zoom and pan.
+    pub view2d: canvas::View2d,
     pub vis: Visibility,
     pub mode: ViewMode,
     pub grid: bool,
@@ -162,12 +164,13 @@ pub struct Editor {
 
 /// The camera angle buttons, with their keys (like Blockbench's numpad
 /// keys).
-const ANGLES: [(ViewAngle, &str, &str); 5] = [
+const ANGLES: [(ViewAngle, &str, &str); 6] = [
     (ViewAngle::Front, "Front", "1"),
     (ViewAngle::Back, "Back", "2"),
     (ViewAngle::Right, "Right", "3"),
     (ViewAngle::Left, "Left", "4"),
     (ViewAngle::Top, "Top", "5"),
+    (ViewAngle::Bottom, "Bottom", "6"),
 ];
 
 /// How many recent colours are kept.
@@ -358,15 +361,38 @@ impl Editor {
                 i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::S)),
             )
         });
-        // Camera angles: 1–5, 0 resets.
-        let keys = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5];
+        // Camera angles: 1–6, 0 resets.
+        let keys = [
+            Key::Num1,
+            Key::Num2,
+            Key::Num3,
+            Key::Num4,
+            Key::Num5,
+            Key::Num6,
+        ];
         for (key, (angle, _, _)) in keys.into_iter().zip(ANGLES) {
             if ui.input_mut(|i| i.consume_key(Modifiers::NONE, key)) {
                 self.camera.look(angle);
             }
         }
         if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Num0)) {
-            self.camera = Camera::default();
+            self.reset_views();
+        }
+        // + and − zoom the view about its middle.
+        let (zoom_in, zoom_out) = ui.input_mut(|i| {
+            (
+                i.consume_key(Modifiers::NONE, Key::Plus)
+                    || i.consume_key(Modifiers::NONE, Key::Equals),
+                i.consume_key(Modifiers::NONE, Key::Minus),
+            )
+        });
+        for (on, factor) in [(zoom_in, 1.25), (zoom_out, 0.8)] {
+            if on {
+                match self.mode {
+                    ViewMode::ThreeD => self.camera.zoom_toward(factor, self.camera.pan),
+                    ViewMode::TwoD => self.view2d.zoom_toward(factor, self.view2d.pan),
+                }
+            }
         }
         // Selection: Ctrl+A all, Ctrl+I invert, Esc none, Delete clears it.
         let (all, invert, none, delete) = ui.input_mut(|i| {
@@ -994,6 +1020,11 @@ impl Editor {
             |ui| self.view_bar(ui),
         );
         let resp = ui.allocate_rect(view, Sense::click_and_drag());
+        // Ease the zooms; frames are asked for only while one moves.
+        let dt = ui.input(|i| i.stable_dt);
+        if self.camera.step(dt) | self.view2d.step(dt) {
+            ui.ctx().request_repaint();
+        }
         self.view(ui, &resp, self.mode, view, theme, now);
         // Status line: what is under the pointer, and the zoom.
         let model = self.session.as_ref().map(|s| s.doc.model);
@@ -1010,15 +1041,23 @@ impl Editor {
             font.clone(),
             theme.text_muted.0,
         );
-        if self.mode == ViewMode::ThreeD {
-            p.text(
-                status.right_center() - vec2(12.0, 0.0),
-                egui::Align2::RIGHT_CENTER,
-                format!("{:.0} %", self.camera.zoom * 100.0),
-                font,
-                theme.text_muted.0,
-            );
-        }
+        let zoom = match self.mode {
+            ViewMode::ThreeD => self.camera.zoom,
+            ViewMode::TwoD => self.view2d.zoom,
+        };
+        p.text(
+            status.right_center() - vec2(12.0, 0.0),
+            egui::Align2::RIGHT_CENTER,
+            format!("{:.0} %", zoom * 100.0),
+            font,
+            theme.text_muted.0,
+        );
+    }
+
+    /// Both views back to the start: camera angle, zoom and pan.
+    pub fn reset_views(&mut self) {
+        self.camera = Camera::default();
+        self.view2d = canvas::View2d::default();
     }
 
     /// 3D / 2D and the grid on the right; the camera angles on the left,
@@ -1039,7 +1078,7 @@ impl Editor {
                 return;
             }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                if ui.available_width() >= 330.0 {
+                if ui.available_width() >= 400.0 {
                     for (angle, name, key) in ANGLES {
                         if ui
                             .small_button(name)
@@ -1054,10 +1093,10 @@ impl Editor {
                     }
                     if ui
                         .small_button(sym(icon::CAMERA_ROTATE, 14.0))
-                        .on_hover_text("Reset the camera (0)")
+                        .on_hover_text("Reset the view: angle, zoom and pan (0)")
                         .clicked()
                     {
-                        self.camera = Camera::default();
+                        self.reset_views();
                     }
                 } else {
                     ui.menu_button(label(icon::CAMERA_ROTATE, "View"), |ui| {
@@ -1072,7 +1111,7 @@ impl Editor {
                             .add(egui::Button::new("Reset").shortcut_text("0"))
                             .clicked()
                         {
-                            self.camera = Camera::default();
+                            self.reset_views();
                             ui.close();
                         }
                     });
@@ -1144,7 +1183,7 @@ impl Editor {
                 let Some(tex) = self.texture.as_ref().map(|t| t.id()) else {
                     return;
                 };
-                let tex_rect = canvas::texture_rect(rect);
+                let tex_rect = canvas::texture_rect_in(rect, &self.view2d);
                 canvas::paint_2d(&painter, theme, tex, tex_rect, model, self.grid, hovered);
                 if self.shade.open {
                     canvas::paint_marked_2d(&painter, theme, tex_rect, &self.shade.marked);
@@ -1170,10 +1209,10 @@ impl Editor {
         now: Instant,
     ) -> Option<(u32, u32)> {
         let model = self.session.as_ref()?.doc.model;
-        let (cam, vis) = (self.camera, self.vis);
+        let (cam, vis, v2) = (self.camera, self.vis, self.view2d);
         let shown = self.shown.clone()?.0;
         let map = |pos: Pos2| match which {
-            Which::TwoD => canvas::texel_2d(canvas::texture_rect(rect), pos),
+            Which::TwoD => canvas::texel_2d(canvas::texture_rect_in(rect, &v2), pos),
             Which::ThreeD => canvas::texel_3d(model, &shown, rect, &cam, &vis, pos)
                 .filter(|&(x, y)| texel_at(model, x, y).is_some()),
         };
@@ -1260,7 +1299,9 @@ impl Editor {
                 && let Some((_, points, start_mods)) = self.lasso.take()
             {
                 let pick = match which {
-                    Which::TwoD => canvas::lasso_2d(model, canvas::texture_rect(rect), &points),
+                    Which::TwoD => {
+                        canvas::lasso_2d(model, canvas::texture_rect_in(rect, &v2), &points)
+                    }
                     Which::ThreeD => {
                         view3d::visible_in_polygon(model, &shown, rect, &cam, &vis, &points)
                     }
@@ -1270,18 +1311,37 @@ impl Editor {
             self.release(which);
             self.orbiting = false;
         }
-        // Camera: right/middle drag (or left on the background) and scroll.
-        if which == Which::ThreeD {
-            if resp.dragged_by(egui::PointerButton::Secondary)
-                || resp.dragged_by(egui::PointerButton::Middle)
-                || (self.orbiting && resp.dragged_by(egui::PointerButton::Primary))
-            {
-                self.camera.orbit(resp.drag_delta());
-            }
-            if resp.hovered() {
-                let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+        // Camera, as in Blockbench: right drag pans, middle drag (or left
+        // on the background) turns, scroll zooms toward the pointer.
+        let scroll = if resp.hovered() {
+            ui.input(|i| i.smooth_scroll_delta.y)
+        } else {
+            0.0
+        };
+        let toward = resp
+            .hover_pos()
+            .map_or(egui::Vec2::ZERO, |p| p - rect.center());
+        match which {
+            Which::ThreeD => {
+                if resp.dragged_by(egui::PointerButton::Secondary) {
+                    self.camera.pan_by(resp.drag_delta());
+                } else if resp.dragged_by(egui::PointerButton::Middle)
+                    || (self.orbiting && resp.dragged_by(egui::PointerButton::Primary))
+                {
+                    self.camera.orbit(resp.drag_delta());
+                }
                 if scroll != 0.0 {
-                    self.camera.zoom_by((scroll * 0.003).exp());
+                    self.camera.zoom_toward((scroll * 0.003).exp(), toward);
+                }
+            }
+            Which::TwoD => {
+                if resp.dragged_by(egui::PointerButton::Secondary)
+                    || resp.dragged_by(egui::PointerButton::Middle)
+                {
+                    self.view2d.pan_by(resp.drag_delta());
+                }
+                if scroll != 0.0 {
+                    self.view2d.zoom_toward((scroll * 0.003).exp(), toward);
                 }
             }
         }
