@@ -765,6 +765,27 @@ impl eframe::App for PecchiApp {
                         search_clicked =
                             header::show(ui, cx.theme, view.icon, view.title, view.topic);
                     }
+                    // Pages like the skin editor fill the area themselves.
+                    let bleed = pages
+                        .iter()
+                        .find(|p| p.id() == current.page)
+                        .is_some_and(|p| p.full_bleed(current.view));
+                    if bleed {
+                        let right = title_bar::scroll_margin(custom_frame);
+                        egui::Frame::new()
+                            .inner_margin(egui::Margin {
+                                right: right as i8,
+                                ..Default::default()
+                            })
+                            .show(ui, |ui| {
+                                if let Some(page) =
+                                    pages.iter_mut().find(|p| p.id() == current.page)
+                                {
+                                    page.ui(ui, &mut cx, current.view);
+                                }
+                            });
+                        return;
+                    }
                     // Keep the scroll bar out of the window's resize band.
                     let right = title_bar::scroll_margin(custom_frame);
                     egui::Frame::new()

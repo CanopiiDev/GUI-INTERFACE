@@ -14,6 +14,7 @@ pub mod placeholder;
 // settings overlay (`shell::settings_overlay`).
 pub mod profile;
 pub mod settings;
+pub mod skins;
 
 use crate::notices::Notices;
 use crate::profile::Profile;
@@ -139,6 +140,13 @@ pub trait Page {
     }
     /// Draws the content of sub-view `view` (an index into [`Page::views`]).
     fn ui(&mut self, ui: &mut egui::Ui, cx: &mut AppContext, view: usize);
+    /// Whether sub-view `view` fills the whole content area itself (no
+    /// scrolling or margin around it), like the skin editor.
+    fn full_bleed(&self, _view: usize) -> bool {
+        false
+    }
+    /// Saves unsaved work now (before Pecchi closes or restarts).
+    fn save_now(&mut self, _notices: &mut Notices) {}
 }
 
 /// Drive's sub-views.
@@ -198,8 +206,8 @@ const IMAGE_VIEWS: [View; 3] = [
     },
 ];
 
-/// Skins' sub-views.
-const SKIN_VIEWS: [View; 3] = [
+/// Skins' sub-views (Library, Editor, Templates: `skins` relies on this order).
+pub const SKIN_VIEWS: [View; 3] = [
     View {
         title: "Library",
         icon: icon::GRID_FOUR,
@@ -262,13 +270,7 @@ pub fn default_pages() -> Vec<Box<dyn Page>> {
             "Your picture library and Minecraft screenshots.",
             &IMAGE_VIEWS,
         )),
-        Box::new(P::new(
-            PageId::Skins,
-            "Skins",
-            icon::CUBE,
-            "Minecraft skin library and editor.",
-            &SKIN_VIEWS,
-        )),
+        Box::new(skins::SkinsPage::default()),
         Box::new(P::new(
             PageId::Send,
             "Send",

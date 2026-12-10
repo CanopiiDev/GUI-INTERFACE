@@ -268,6 +268,10 @@ impl Workspace {
     /// Writes everything marked dirty to disk. Failures become notices and
     /// the flags stay set, so the next autosave tries again.
     pub fn save_dirty(&mut self, notices: &mut Notices) {
+        // Pages with their own files (the skin editor) save theirs too.
+        for page in &mut self.pages {
+            page.save_now(notices);
+        }
         if self.dirty.settings {
             match save_json(&self.vault.settings_path(), &self.settings) {
                 Ok(()) => self.dirty.settings = false,

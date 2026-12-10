@@ -17,7 +17,7 @@ mod profile;
 mod settings;
 mod shell;
 mod shortcut;
-#[allow(dead_code)] // wired into the Skins page in a later step
+#[allow(dead_code)] // Auto-shade and Bake are wired in by the Auto-shade panel
 mod skin;
 mod theme;
 mod update;

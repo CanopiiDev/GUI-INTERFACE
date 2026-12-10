@@ -38,10 +38,34 @@ impl Camera {
         self.pitch = (self.pitch + delta.y * 0.01).clamp(-1.4, 1.4);
     }
 
+    /// Turns the camera to look straight at one side of the player (like
+    /// Blockbench's view buttons); the zoom stays.
+    pub fn look(&mut self, angle: ViewAngle) {
+        use std::f32::consts::{FRAC_PI_2, PI};
+        (self.yaw, self.pitch) = match angle {
+            ViewAngle::Front => (0.0, 0.0),
+            ViewAngle::Back => (PI, 0.0),
+            ViewAngle::Right => (FRAC_PI_2, 0.0),
+            ViewAngle::Left => (-FRAC_PI_2, 0.0),
+            // As far over the top as `orbit` allows.
+            ViewAngle::Top => (0.0, 1.4),
+        };
+    }
+
     /// Zooms by `factor` (above 1 zooms in), within 0.5..4.
     pub fn zoom_by(&mut self, factor: f32) {
         self.zoom = (self.zoom * factor).clamp(0.5, 4.0);
     }
+}
+
+/// A fixed camera direction. Right and Left are the player's own sides.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewAngle {
+    Front,
+    Back,
+    Right,
+    Left,
+    Top,
 }
 
 /// Which parts of the model are shown (view only; export is unaffected).
@@ -289,6 +313,30 @@ mod tests {
 
     fn view() -> Rect {
         Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 400.0))
+    }
+
+    #[test]
+    fn view_angles_face_the_camera() {
+        use ViewAngle::*;
+        for (angle, seen, hidden) in [
+            (Front, Face::Front, [Face::Back, Face::Right, Face::Top]),
+            (Back, Face::Back, [Face::Front, Face::Left, Face::Top]),
+            (Right, Face::Right, [Face::Left, Face::Front, Face::Top]),
+            (Left, Face::Left, [Face::Right, Face::Back, Face::Top]),
+            (Top, Face::Top, [Face::Bottom, Face::Back, Face::Left]),
+        ] {
+            let mut cam = Camera {
+                zoom: 2.0,
+                ..Camera::default()
+            };
+            cam.look(angle);
+            let faces = visible_faces(Model::Classic, &cam, &Visibility::default());
+            assert!(faces.contains(&(0, seen)), "{angle:?} shows {seen:?}");
+            for h in hidden {
+                assert!(!faces.contains(&(0, h)), "{angle:?} hides {h:?}");
+            }
+            assert_eq!(cam.zoom, 2.0, "keeps the zoom");
+        }
     }
 
     fn front() -> Camera {

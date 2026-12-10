@@ -1,0 +1,1208 @@
+//! The skin editor screen, laid out like Blockbench's Paint mode in
+//! Pecchi's style:
+//!
+//! ```text
+//! ┌ File  Edit │ Classic Slim │ ↶ ↷ ……………………………………………… name  [Export] ┐
+//! ├ ✎ ⌫ ◧ ⊙ ╱ ⁘ ☀ ☾ │ Size ── │ Mirror ………………………………………………………… ┤  tool bar
+//! │ UV (2D texture) │ Front Back Right Left Top ⟲    3D 2D │ Colour      │
+//! │                 │                                     │             │
+//! │ Outliner        │        3D player on a grid floor    │ Palette     │
+//! │  👁 Head …      │                                     │ (layers,    │
+//! │                 │ Head · front · 9, 9          100 %  │ auto-shade) │
+//! └─────────────────┴─────────────────────────────────────┴─────────────┘
+//! ```
+//!
+//! The big viewport shows the 3D player (or the flat texture), the left
+//! panel the other one, and both can be painted on. The side panels can
+//! be resized by dragging their edges.
+//!
+//! All changes go through [`Session::edit`], so each one is a single undo
+//! step and autosave picks it up.
+
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use eframe::egui::{
+    self, ColorImage, Frame, Margin, Pos2, Rect, RichText, Sense, TextureHandle, TextureOptions,
+    vec2,
+};
+use egui_phosphor::regular as icon;
+use image::RgbaImage;
+
+use super::canvas;
+use super::color::{self, ColorPicker};
+use crate::notices::{NoticeKind, Notices};
+use crate::pages::AppContext;
+use crate::shell::widgets::{empty_message, icon_text};
+use crate::skin::layout::{Face, Model, Part, cuboids, texel_at};
+use crate::skin::session::Session;
+use crate::skin::store;
+use crate::skin::tools::{self, Brush, Tool};
+use crate::skin::view3d::{Camera, ViewAngle, Visibility};
+use crate::theme::Theme;
+use crate::theme::apply::icon_font;
+
+/// What the big viewport in the middle shows; the left panel shows the
+/// other one (Blockbench keeps the flat texture, its "UV" panel, there).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ViewMode {
+    #[default]
+    ThreeD,
+    TwoD,
+}
+
+impl ViewMode {
+    /// The view the side panel shows.
+    pub fn side(self) -> ViewMode {
+        match self {
+            ViewMode::ThreeD => ViewMode::TwoD,
+            ViewMode::TwoD => ViewMode::ThreeD,
+        }
+    }
+}
+
+/// One of the two canvases.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Which {
+    TwoD,
+    ThreeD,
+}
+
+/// A brush stroke (or line) in progress.
+#[derive(Clone, Copy, Debug)]
+struct Stroke {
+    which: Which,
+    /// Pointer position at the last sample.
+    last: Pos2,
+    /// The texel painted last, so a slow drag doesn't paint it twice.
+    last_texel: Option<(u32, u32)>,
+    /// For the Line tool: where it started.
+    line_from: Option<(u32, u32)>,
+}
+
+/// A name prompt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NameDialog {
+    SaveAs,
+    Rename,
+    SaveAsTemplate,
+}
+
+/// The editor's state.
+#[derive(Default)]
+pub struct Editor {
+    /// The skin being edited, if any.
+    pub session: Option<Session>,
+    pub tool: Tool,
+    pub brush: Brush,
+    pub camera: Camera,
+    pub vis: Visibility,
+    pub mode: ViewMode,
+    pub grid: bool,
+    picker: ColorPicker,
+    /// The last colours painted with, newest first.
+    pub recent: Vec<[u8; 4]>,
+    /// The picture in the textures right now, and the model it was made
+    /// for (the 3D ghost depends on the arm width).
+    shown: Option<(RgbaImage, Model)>,
+    /// The textures need the new `shown`.
+    pub needs_upload: bool,
+    /// The skin for the 2D view.
+    texture: Option<TextureHandle>,
+    /// The skin with the ghost under empty texels, for the 3D view.
+    texture_3d: Option<TextureHandle>,
+    stroke: Option<Stroke>,
+    /// The texel under the pointer last frame (from either view), so the
+    /// other view can outline it too.
+    hover: Option<(u32, u32)>,
+    /// The same for this frame, while it is being drawn.
+    hover_now: Option<(u32, u32)>,
+    /// Left-dragging the 3D background turns the camera.
+    orbiting: bool,
+    /// Varies the Noise tool from dab to dab.
+    seed: u64,
+    dialog: Option<(NameDialog, String)>,
+}
+
+/// The camera angle buttons, with their keys (like Blockbench's numpad
+/// keys).
+const ANGLES: [(ViewAngle, &str, &str); 5] = [
+    (ViewAngle::Front, "Front", "1"),
+    (ViewAngle::Back, "Back", "2"),
+    (ViewAngle::Right, "Right", "3"),
+    (ViewAngle::Left, "Left", "4"),
+    (ViewAngle::Top, "Top", "5"),
+];
+
+/// How many recent colours are kept.
+const RECENT: usize = 12;
+
+impl Editor {
+    /// Recomputes the finished skin; `true` (and an upload pending) when it
+    /// differs from what is shown.
+    pub fn refresh(&mut self) -> bool {
+        let img = self
+            .session
+            .as_ref()
+            .map(|s| (s.doc.composite(), s.doc.model));
+        if img == self.shown {
+            return false;
+        }
+        self.shown = img;
+        self.needs_upload = true;
+        true
+    }
+
+    /// Sends a pending picture to the GPU texture.
+    fn upload(&mut self, ctx: &egui::Context) {
+        if !self.needs_upload {
+            return;
+        }
+        self.needs_upload = false;
+        let Some((img, model)) = &self.shown else {
+            return;
+        };
+        let to_image = |img: &RgbaImage| {
+            ColorImage::from_rgba_unmultiplied(
+                [img.width() as usize, img.height() as usize],
+                img.as_raw(),
+            )
+        };
+        let set = |slot: &mut Option<TextureHandle>, name: &str, image: ColorImage| match slot {
+            Some(tex) => tex.set(image, TextureOptions::NEAREST),
+            None => *slot = Some(ctx.load_texture(name, image, TextureOptions::NEAREST)),
+        };
+        set(&mut self.texture, "skin", to_image(img));
+        set(
+            &mut self.texture_3d,
+            "skin 3d",
+            to_image(&canvas::ghosted(img, *model)),
+        );
+    }
+
+    /// Saves unsaved changes now.
+    pub fn save_now(&mut self, notices: &mut Notices) {
+        if let Some(s) = &mut self.session
+            && s.autosave_in(Instant::now()).is_some()
+            && let Err(e) = s.save()
+        {
+            notices.push(NoticeKind::Error, format!("Couldn't save the skin: {e}"));
+        }
+    }
+
+    /// Switches to `opened` (saving the current skin first), or reports why
+    /// it couldn't be opened.
+    pub fn open(&mut self, opened: Result<Session, String>, notices: &mut Notices) {
+        match opened {
+            Ok(s) => {
+                self.save_now(notices);
+                self.session = Some(s);
+                self.stroke = None;
+            }
+            Err(e) => notices.push(NoticeKind::Error, format!("Couldn't open the skin: {e}")),
+        }
+    }
+
+    /// Draws the editor.
+    pub fn ui(&mut self, ui: &mut egui::Ui, cx: &mut AppContext) {
+        let now = Instant::now();
+        let skins = store::skins_dir(cx.vault);
+        let templates = store::templates_dir(cx.vault);
+        self.shortcuts(ui, cx.notices, now);
+        if self.texture.is_none() || self.shown.is_none() {
+            self.refresh();
+            self.upload(ui.ctx());
+        }
+        let bar = Frame::new()
+            .inner_margin(Margin::symmetric(12, 6))
+            .fill(cx.theme.sidebar_color());
+        egui::Panel::top("skin-top-bar")
+            .frame(bar)
+            .show(ui, |ui| self.top_bar(ui, cx, &skins, &templates, now));
+        if self.session.is_none() {
+            self.empty(ui, cx, &skins);
+            return;
+        }
+        let tools = Frame::new()
+            .inner_margin(Margin::symmetric(12, 4))
+            .fill(cx.theme.sidebar_color());
+        egui::Panel::top("skin-tool-bar")
+            .frame(tools)
+            .show(ui, |ui| self.tool_bar(ui));
+        let side = Frame::new()
+            .inner_margin(Margin::same(10))
+            .fill(cx.theme.sidebar_color());
+        egui::Panel::left("skin-left")
+            .resizable(true)
+            .default_size(300.0)
+            .size_range(240.0..=560.0)
+            .frame(side)
+            .show(ui, |ui| self.left_column(ui, cx.theme, now));
+        egui::Panel::right("skin-right")
+            .resizable(true)
+            .default_size(260.0)
+            .size_range(240.0..=420.0)
+            .frame(side)
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink(false)
+                    .show(ui, |ui| self.right_column(ui, cx, now));
+            });
+        egui::CentralPanel::default()
+            .frame(Frame::new())
+            .show(ui, |ui| self.viewport(ui, cx.theme, now));
+        self.hover = self.hover_now.take();
+        self.name_dialog(ui.ctx(), cx.notices, &skins, &templates);
+        self.autosave(ui.ctx(), cx.notices, now);
+        // Show this frame's edits right away; one more frame lets the
+        // panel drawn before the edit catch up.
+        if self.refresh() {
+            ui.ctx().request_repaint();
+        }
+        self.upload(ui.ctx());
+    }
+
+    /// Undo / redo / save keys, when no text field has the keyboard.
+    fn shortcuts(&mut self, ui: &mut egui::Ui, notices: &mut Notices, now: Instant) {
+        if ui.ctx().memory(|m| m.focused().is_some()) {
+            return;
+        }
+        use egui::{Key, KeyboardShortcut, Modifiers};
+        let (redo, undo, redo_y, save) = ui.input_mut(|i| {
+            (
+                i.consume_shortcut(&KeyboardShortcut::new(
+                    Modifiers::COMMAND | Modifiers::SHIFT,
+                    Key::Z,
+                )),
+                i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::Z)),
+                i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::Y)),
+                i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::S)),
+            )
+        });
+        // Camera angles: 1–5, 0 resets.
+        let keys = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5];
+        for (key, (angle, _, _)) in keys.into_iter().zip(ANGLES) {
+            if ui.input_mut(|i| i.consume_key(Modifiers::NONE, key)) {
+                self.camera.look(angle);
+            }
+        }
+        if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Num0)) {
+            self.camera = Camera::default();
+        }
+        let Some(s) = &mut self.session else { return };
+        if undo {
+            s.undo(now);
+        }
+        if redo || redo_y {
+            s.redo(now);
+        }
+        if save && let Err(e) = s.save() {
+            notices.push(NoticeKind::Error, format!("Couldn't save the skin: {e}"));
+        }
+    }
+
+    /// Menus, model, undo/redo, view mode and Export.
+    fn top_bar(
+        &mut self,
+        ui: &mut egui::Ui,
+        cx: &mut AppContext,
+        skins: &Path,
+        templates: &Path,
+        now: Instant,
+    ) {
+        ui.horizontal(|ui| {
+            ui.menu_button("File", |ui| {
+                self.file_menu(ui, cx.notices, skins, templates)
+            });
+            let has = self.session.is_some();
+            ui.add_enabled_ui(has, |ui| {
+                ui.menu_button("Edit", |ui| {
+                    let s = self.session.as_mut().expect("menu shown with a skin");
+                    if ui
+                        .add_enabled(
+                            s.can_undo(),
+                            egui::Button::new("Undo").shortcut_text("Ctrl+Z"),
+                        )
+                        .clicked()
+                    {
+                        s.undo(now);
+                    }
+                    if ui
+                        .add_enabled(
+                            s.can_redo(),
+                            egui::Button::new("Redo").shortcut_text("Ctrl+Y"),
+                        )
+                        .clicked()
+                    {
+                        s.redo(now);
+                    }
+                });
+            });
+            let Some(s) = &mut self.session else { return };
+            ui.separator();
+            // Arm width.
+            let mut model = s.doc.model;
+            ui.selectable_value(&mut model, Model::Classic, "Classic")
+                .on_hover_text("Arms 4 pixels wide");
+            ui.selectable_value(&mut model, Model::Slim, "Slim")
+                .on_hover_text("Arms 3 pixels wide");
+            if model != s.doc.model {
+                s.edit(now, |d| d.model = model);
+            }
+            ui.separator();
+            if ui
+                .add_enabled(
+                    s.can_undo(),
+                    egui::Button::new(sym(icon::ARROW_COUNTER_CLOCKWISE, 16.0)),
+                )
+                .on_hover_text("Undo (Ctrl+Z)")
+                .clicked()
+            {
+                s.undo(now);
+            }
+            if ui
+                .add_enabled(
+                    s.can_redo(),
+                    egui::Button::new(sym(icon::ARROW_CLOCKWISE, 16.0)),
+                )
+                .on_hover_text("Redo (Ctrl+Y)")
+                .clicked()
+            {
+                s.redo(now);
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let mut job = label(icon::EXPORT, "Export PNG");
+                for section in &mut job.sections {
+                    section.format.color = cx.theme.accent_text.0;
+                }
+                let export = egui::Button::new(job).fill(cx.theme.accent.0);
+                if ui.add(export).clicked() {
+                    self.export(cx.notices);
+                }
+                if let Some(s) = &self.session {
+                    let saved = if s.autosave_in(now).is_some() {
+                        " •"
+                    } else {
+                        ""
+                    };
+                    ui.label(RichText::new(format!("{}{saved}", s.doc.name)).strong())
+                        .on_hover_text(s.dir.display().to_string());
+                }
+            });
+        });
+    }
+
+    /// File ▸ …
+    fn file_menu(
+        &mut self,
+        ui: &mut egui::Ui,
+        notices: &mut Notices,
+        skins: &Path,
+        templates: &Path,
+    ) {
+        ui.menu_button("New", |ui| {
+            if ui.button("Empty skin (Classic arms)").clicked() {
+                self.open(
+                    Session::new_empty(skins, Model::Classic).map_err(|e| e.to_string()),
+                    notices,
+                );
+                ui.close();
+            }
+            if ui.button("Empty skin (Slim arms)").clicked() {
+                self.open(
+                    Session::new_empty(skins, Model::Slim).map_err(|e| e.to_string()),
+                    notices,
+                );
+                ui.close();
+            }
+            ui.menu_button("From template", |ui| {
+                let list = store::list(templates);
+                if list.is_empty() {
+                    ui.label(RichText::new("No templates yet").weak());
+                }
+                for entry in list {
+                    if let Some(dir) = &entry.dir
+                        && ui.button(&entry.name).clicked()
+                    {
+                        self.open(Session::from_template(skins, dir), notices);
+                        ui.close();
+                    }
+                }
+            });
+        });
+        if ui.button("Open PNG…").clicked() {
+            ui.close();
+            self.open_png(skins, notices);
+        }
+        ui.separator();
+        let has = self.session.is_some();
+        if ui
+            .add_enabled(has, egui::Button::new("Save").shortcut_text("Ctrl+S"))
+            .clicked()
+        {
+            if let Some(s) = &mut self.session
+                && let Err(e) = s.save()
+            {
+                notices.push(NoticeKind::Error, format!("Couldn't save the skin: {e}"));
+            }
+            ui.close();
+        }
+        for (kind, label) in [
+            (NameDialog::SaveAs, "Save as…"),
+            (NameDialog::Rename, "Rename…"),
+            (NameDialog::SaveAsTemplate, "Save as template…"),
+        ] {
+            if ui.add_enabled(has, egui::Button::new(label)).clicked() {
+                let name = self
+                    .session
+                    .as_ref()
+                    .map(|s| s.doc.name.clone())
+                    .unwrap_or_default();
+                self.dialog = Some((kind, name));
+                ui.close();
+            }
+        }
+        ui.separator();
+        if ui
+            .add_enabled(has, egui::Button::new("Export PNG…"))
+            .clicked()
+        {
+            ui.close();
+            self.export(notices);
+        }
+    }
+
+    /// Asks for a PNG and imports a copy of it.
+    fn open_png(&mut self, skins: &Path, notices: &mut Notices) {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("Minecraft skin", &["png"])
+            .pick_file()
+        {
+            self.open(Session::import(skins, &path), notices);
+        }
+    }
+
+    /// Asks where to put the finished PNG and writes it.
+    fn export(&mut self, notices: &mut Notices) {
+        let Some(s) = &self.session else { return };
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("PNG", &["png"])
+            .set_file_name(format!("{}.png", s.doc.name))
+            .save_file()
+        {
+            match store::export_png(&s.doc, &path) {
+                Ok(()) => notices.push(NoticeKind::Info, format!("Exported {}", path.display())),
+                Err(e) => notices.push(NoticeKind::Error, format!("Couldn't export: {e}")),
+            }
+        }
+    }
+
+    /// No skin open: a way to start.
+    fn empty(&mut self, ui: &mut egui::Ui, cx: &mut AppContext, skins: &Path) {
+        egui::CentralPanel::default()
+            .frame(Frame::new())
+            .show(ui, |ui| {
+                ui.add_space(40.0);
+                empty_message(
+                    ui,
+                    cx.theme,
+                    icon::PAINT_BRUSH,
+                    "No skin open",
+                    "Start a new skin, or open a PNG to edit a copy of it.",
+                );
+                ui.vertical_centered(|ui| {
+                    ui.horizontal(|ui| {
+                        let w = 300.0;
+                        ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
+                        if ui.button(label(icon::FILE_PLUS, "New skin")).clicked() {
+                            self.open(
+                                Session::new_empty(skins, Model::Classic)
+                                    .map_err(|e| e.to_string()),
+                                cx.notices,
+                            );
+                        }
+                        if ui.button(label(icon::FOLDER_OPEN, "Open PNG…")).clicked() {
+                            self.open_png(skins, cx.notices);
+                        }
+                    });
+                });
+            });
+    }
+
+    /// Blockbench-style tool bar: the tools in a row, then the options
+    /// of the chosen tool.
+    fn tool_bar(&mut self, ui: &mut egui::Ui) {
+        let tools = [
+            (Tool::Pencil, icon::PENCIL_SIMPLE, "Pencil"),
+            (Tool::Eraser, icon::ERASER, "Eraser"),
+            (Tool::Fill, icon::PAINT_BUCKET, "Fill"),
+            (
+                Tool::Eyedropper,
+                icon::EYEDROPPER,
+                "Pick colour (or Alt+click)",
+            ),
+            (Tool::Line, icon::LINE_SEGMENT, "Line"),
+            (Tool::Noise, icon::DOTS_NINE, "Noise brush"),
+            (Tool::Lighten, icon::SUN, "Lighter (hand shading)"),
+            (Tool::Darken, icon::MOON, "Darker (hand shading)"),
+        ];
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 3.0;
+            for (tool, symbol, tip) in tools {
+                let b = egui::Button::new(sym(symbol, 17.0))
+                    .min_size(vec2(32.0, 28.0))
+                    .selected(self.tool == tool);
+                if ui.add(b).on_hover_text(tip).clicked() {
+                    self.tool = tool;
+                }
+            }
+            ui.add_space(6.0);
+            ui.separator();
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.spacing_mut().slider_width = 90.0;
+            ui.label("Size");
+            ui.add(egui::Slider::new(&mut self.brush.size, 1..=4));
+            match self.tool {
+                Tool::Noise => {
+                    ui.label("Noise");
+                    ui.add(egui::Slider::new(&mut self.brush.noise, 0.0..=1.0));
+                }
+                Tool::Lighten | Tool::Darken => {
+                    ui.label("Strength");
+                    ui.add(egui::Slider::new(&mut self.brush.step, 4..=48));
+                }
+                _ => {}
+            }
+            ui.separator();
+            ui.toggle_value(
+                &mut self.brush.mirror,
+                label(icon::FLIP_HORIZONTAL, "Mirror"),
+            )
+            .on_hover_text("Also paint the other side (right arm ↔ left arm, …)");
+        });
+    }
+
+    /// The other view (Blockbench's "UV" panel) and the outliner.
+    fn left_column(&mut self, ui: &mut egui::Ui, theme: &Theme, now: Instant) {
+        let which = self.mode.side();
+        section(
+            ui,
+            match which {
+                ViewMode::TwoD => "UV",
+                ViewMode::ThreeD => "Preview",
+            },
+        );
+        let w = ui.available_width();
+        let (rect, resp) = ui.allocate_exact_size(vec2(w, w), Sense::click_and_drag());
+        ui.painter()
+            .rect_filled(rect, 4.0, canvas::view_fill(theme));
+        self.view(ui, &resp, which, rect, theme, now);
+        ui.add_space(10.0);
+        egui::ScrollArea::vertical()
+            .auto_shrink(false)
+            .show(ui, |ui| self.outliner(ui, theme));
+    }
+
+    /// What the views show, like Blockbench's outliner: an eye per layer
+    /// and per body part.
+    fn outliner(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+        section(ui, "Outliner");
+        let vis = &mut self.vis;
+        eye_row(ui, theme, &mut vis.base, icon::PERSON, "Base layer");
+        eye_row(
+            ui,
+            theme,
+            &mut vis.overlay,
+            icon::STACK,
+            "Overlay (hat, jacket, …)",
+        );
+        ui.separator();
+        let names = [
+            "Head",
+            "Body",
+            "Right arm",
+            "Left arm",
+            "Right leg",
+            "Left leg",
+        ];
+        for (i, name) in names.into_iter().enumerate() {
+            eye_row(ui, theme, &mut vis.parts[i], icon::CUBE, name);
+        }
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new("Only changes the view; the exported skin keeps everything.")
+                .weak()
+                .small(),
+        );
+    }
+
+    /// Colour, palette and recent colours. Layers and Auto-shade go here
+    /// too.
+    fn right_column(&mut self, ui: &mut egui::Ui, cx: &mut AppContext, now: Instant) {
+        let theme: &Theme = cx.theme;
+        section(ui, "Colour");
+        self.picker.show(ui, theme, &mut self.brush.color);
+        ui.add_space(10.0);
+        section(ui, "Palette");
+        let mut remove = None;
+        let mut add = false;
+        if let Some(s) = &self.session {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                for (i, &c) in s.doc.palette.iter().enumerate() {
+                    let r = color::swatch(ui, theme, c, c == self.brush.color);
+                    if r.clicked() {
+                        self.brush.color = c;
+                    }
+                    r.context_menu(|ui| {
+                        if ui.button("Remove from palette").clicked() {
+                            remove = Some(i);
+                            ui.close();
+                        }
+                    });
+                }
+                if ui
+                    .add(egui::Button::new(sym(icon::PLUS, 14.0)).min_size(vec2(20.0, 20.0)))
+                    .on_hover_text("Add the current colour")
+                    .clicked()
+                {
+                    add = true;
+                }
+            });
+        }
+        if let Some(s) = &mut self.session {
+            let color = self.brush.color;
+            if add && !s.doc.palette.contains(&color) {
+                s.edit(now, |d| d.palette.push(color));
+            }
+            if let Some(i) = remove {
+                s.edit(now, |d| {
+                    d.palette.remove(i);
+                });
+            }
+        }
+        if !self.recent.is_empty() {
+            ui.add_space(8.0);
+            ui.label(RichText::new("Recent").weak());
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                for c in self.recent.clone() {
+                    if color::swatch(ui, theme, c, c == self.brush.color).clicked() {
+                        self.brush.color = c;
+                    }
+                }
+            });
+        }
+    }
+
+    /// The big viewport: a bar with the view buttons, the view itself and
+    /// a status line.
+    fn viewport(&mut self, ui: &mut egui::Ui, theme: &Theme, now: Instant) {
+        let area = ui.available_rect_before_wrap();
+        let (bar_h, status_h) = (36.0, 24.0);
+        let bar = Rect::from_min_max(area.min, Pos2::new(area.max.x, area.min.y + bar_h));
+        let view = Rect::from_min_max(
+            Pos2::new(area.min.x, bar.max.y),
+            Pos2::new(area.max.x, area.max.y - status_h),
+        );
+        let status = Rect::from_min_max(Pos2::new(area.min.x, view.max.y), area.max);
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(bar.shrink2(vec2(10.0, 4.0)))
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            |ui| self.view_bar(ui),
+        );
+        let resp = ui.allocate_rect(view, Sense::click_and_drag());
+        self.view(ui, &resp, self.mode, view, theme, now);
+        // Status line: what is under the pointer, and the zoom.
+        let model = self.session.as_ref().map(|s| s.doc.model);
+        let text = match (self.hover_now.or(self.hover), model) {
+            (Some(xy), Some(m)) => describe(m, xy),
+            _ => String::new(),
+        };
+        let font = egui::FontId::proportional(12.0);
+        let p = ui.painter();
+        p.text(
+            status.left_center() + vec2(12.0, 0.0),
+            egui::Align2::LEFT_CENTER,
+            text,
+            font.clone(),
+            theme.text_muted.0,
+        );
+        if self.mode == ViewMode::ThreeD {
+            p.text(
+                status.right_center() - vec2(12.0, 0.0),
+                egui::Align2::RIGHT_CENTER,
+                format!("{:.0} %", self.camera.zoom * 100.0),
+                font,
+                theme.text_muted.0,
+            );
+        }
+    }
+
+    /// 3D / 2D and the grid on the right; the camera angles on the left,
+    /// as buttons when they fit and as a menu when they don't.
+    fn view_bar(&mut self, ui: &mut egui::Ui) {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if self.mode == ViewMode::TwoD {
+                ui.toggle_value(&mut self.grid, sym(icon::GRID_NINE, 15.0))
+                    .on_hover_text("Pixel grid");
+            }
+            ui.selectable_value(
+                &mut self.mode,
+                ViewMode::TwoD,
+                label(icon::SQUARE_HALF, "2D"),
+            );
+            ui.selectable_value(&mut self.mode, ViewMode::ThreeD, label(icon::CUBE, "3D"));
+            if self.mode != ViewMode::ThreeD {
+                return;
+            }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                if ui.available_width() >= 330.0 {
+                    for (angle, name, key) in ANGLES {
+                        if ui
+                            .small_button(name)
+                            .on_hover_text(format!(
+                                "Look at the player's {} ({key})",
+                                name.to_lowercase()
+                            ))
+                            .clicked()
+                        {
+                            self.camera.look(angle);
+                        }
+                    }
+                    if ui
+                        .small_button(sym(icon::CAMERA_ROTATE, 14.0))
+                        .on_hover_text("Reset the camera (0)")
+                        .clicked()
+                    {
+                        self.camera = Camera::default();
+                    }
+                } else {
+                    ui.menu_button(label(icon::CAMERA_ROTATE, "View"), |ui| {
+                        for (angle, name, key) in ANGLES {
+                            if ui.add(egui::Button::new(name).shortcut_text(key)).clicked() {
+                                self.camera.look(angle);
+                                ui.close();
+                            }
+                        }
+                        ui.separator();
+                        if ui
+                            .add(egui::Button::new("Reset").shortcut_text("0"))
+                            .clicked()
+                        {
+                            self.camera = Camera::default();
+                            ui.close();
+                        }
+                    });
+                }
+            });
+        });
+    }
+
+    /// One view (3D or 2D) in `rect`: pointer handling, then drawing.
+    fn view(
+        &mut self,
+        ui: &egui::Ui,
+        resp: &egui::Response,
+        mode: ViewMode,
+        rect: Rect,
+        theme: &Theme,
+        now: Instant,
+    ) {
+        let which = match mode {
+            ViewMode::ThreeD => Which::ThreeD,
+            ViewMode::TwoD => Which::TwoD,
+        };
+        let here = self.interact(ui, resp, which, rect, now);
+        if here.is_some() {
+            self.hover_now = here;
+        }
+        let Some(s) = &self.session else { return };
+        let model = s.doc.model;
+        let hovered = here.or(self.hover);
+        let painter = ui.painter_at(rect);
+        match which {
+            Which::ThreeD => {
+                let Some(tex) = self.texture_3d.as_ref().map(|t| t.id()) else {
+                    return;
+                };
+                canvas::paint_floor(&painter, theme, rect, &self.camera);
+                canvas::paint_3d(
+                    &painter,
+                    theme,
+                    tex,
+                    rect,
+                    model,
+                    &self.camera,
+                    &self.vis,
+                    hovered,
+                );
+            }
+            Which::TwoD => {
+                let Some(tex) = self.texture.as_ref().map(|t| t.id()) else {
+                    return;
+                };
+                let tex_rect = canvas::texture_rect(rect);
+                canvas::paint_2d(&painter, theme, tex, tex_rect, model, self.grid, hovered);
+            }
+        }
+    }
+
+    /// Pointer handling for one canvas: painting, the camera and hover.
+    /// Returns the hovered texel.
+    fn interact(
+        &mut self,
+        ui: &egui::Ui,
+        resp: &egui::Response,
+        which: Which,
+        rect: Rect,
+        now: Instant,
+    ) -> Option<(u32, u32)> {
+        let model = self.session.as_ref()?.doc.model;
+        let (cam, vis) = (self.camera, self.vis);
+        let shown = self.shown.clone()?.0;
+        let map = |pos: Pos2| match which {
+            Which::TwoD => canvas::texel_2d(canvas::texture_rect(rect), pos),
+            Which::ThreeD => canvas::texel_3d(model, &shown, rect, &cam, &vis, pos)
+                .filter(|&(x, y)| texel_at(model, x, y).is_some()),
+        };
+        let (pressed, down, released, pos, alt) = ui.input(|i| {
+            (
+                i.pointer.primary_pressed(),
+                i.pointer.primary_down(),
+                i.pointer.primary_released(),
+                i.pointer.interact_pos(),
+                i.modifiers.alt,
+            )
+        });
+        // Start: on a texel, use the tool; on the 3D background, turn.
+        if pressed
+            && resp.contains_pointer()
+            && let Some(p) = pos
+        {
+            match map(p) {
+                Some(t) => self.start(which, p, t, alt, now),
+                None if which == Which::ThreeD => self.orbiting = true,
+                None => {}
+            }
+        }
+        // Continue the stroke along the pointer's path.
+        if down
+            && let (Some(st), Some(p)) = (self.stroke, pos)
+            && st.which == which
+        {
+            let steps = ((p - st.last).length() / 2.0).ceil().max(1.0) as usize;
+            for k in 1..=steps {
+                let q = st.last + (p - st.last) * (k as f32 / steps as f32);
+                if let Some(t) = map(q) {
+                    self.continue_stroke(t, now);
+                }
+            }
+            if let Some(st) = &mut self.stroke {
+                st.last = p;
+            }
+        }
+        if released {
+            if let Some(st) = self.stroke.take()
+                && st.which == which
+            {
+                if let (Some(from), Some(to)) = (st.line_from, pos.and_then(map)) {
+                    let brush = self.brush.clone();
+                    if let Some(s) = &mut self.session {
+                        s.edit(now, |d| tools::line(d, Tool::Line, &brush, from, to));
+                    }
+                }
+                if let Some(s) = &mut self.session {
+                    s.end_stroke();
+                }
+            } else if let Some(st) = self.stroke {
+                // Released over the other canvas: keep it for that one.
+                self.stroke = Some(st);
+            }
+            self.orbiting = false;
+        }
+        // Camera: right/middle drag (or left on the background) and scroll.
+        if which == Which::ThreeD {
+            if resp.dragged_by(egui::PointerButton::Secondary)
+                || resp.dragged_by(egui::PointerButton::Middle)
+                || (self.orbiting && resp.dragged_by(egui::PointerButton::Primary))
+            {
+                self.camera.orbit(resp.drag_delta());
+            }
+            if resp.hovered() {
+                let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+                if scroll != 0.0 {
+                    self.camera.zoom_by((scroll * 0.003).exp());
+                }
+            }
+        }
+        if self.stroke.is_some() || self.orbiting {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+        }
+        resp.hover_pos().and_then(map)
+    }
+
+    /// A press on texel `t`.
+    fn start(&mut self, which: Which, p: Pos2, t: (u32, u32), alt: bool, now: Instant) {
+        let Some(s) = &mut self.session else { return };
+        if alt || self.tool == Tool::Eyedropper {
+            if let Some(c) = tools::pick_color(&s.doc, t.0, t.1) {
+                self.brush.color = c;
+            }
+            return;
+        }
+        if matches!(
+            self.tool,
+            Tool::Pencil | Tool::Fill | Tool::Line | Tool::Noise
+        ) {
+            remember(&mut self.recent, self.brush.color);
+        }
+        match self.tool {
+            Tool::Fill => {
+                let (color, mirror) = (self.brush.color, self.brush.mirror);
+                s.edit(now, |d| tools::fill(d, t.0, t.1, color, mirror));
+            }
+            Tool::Line => {
+                self.stroke = Some(Stroke {
+                    which,
+                    last: p,
+                    last_texel: None,
+                    line_from: Some(t),
+                });
+            }
+            _ => {
+                s.begin_stroke();
+                self.stroke = Some(Stroke {
+                    which,
+                    last: p,
+                    last_texel: None,
+                    line_from: None,
+                });
+                self.continue_stroke(t, now);
+            }
+        }
+    }
+
+    /// One more texel of the brush stroke.
+    fn continue_stroke(&mut self, t: (u32, u32), now: Instant) {
+        let Some(st) = &mut self.stroke else { return };
+        if st.line_from.is_some() || st.last_texel == Some(t) {
+            return;
+        }
+        st.last_texel = Some(t);
+        self.seed = self.seed.wrapping_add(1);
+        let (tool, brush, seed) = (self.tool, self.brush.clone(), self.seed);
+        if let Some(s) = &mut self.session {
+            s.edit(now, |d| tools::stamp(d, tool, &brush, t.0, t.1, seed));
+        }
+    }
+
+    /// The Save as / Rename / Save as template prompt.
+    fn name_dialog(
+        &mut self,
+        ctx: &egui::Context,
+        notices: &mut Notices,
+        skins: &Path,
+        templates: &Path,
+    ) {
+        let Some((kind, text)) = &mut self.dialog else {
+            return;
+        };
+        let title = match kind {
+            NameDialog::SaveAs => "Save a copy as",
+            NameDialog::Rename => "Rename skin",
+            NameDialog::SaveAsTemplate => "Save as template",
+        };
+        let mut done = None;
+        let modal = egui::Modal::new(egui::Id::unique("skin-name-dialog")).show(ctx, |ui| {
+            ui.set_width(320.0);
+            ui.heading(title);
+            ui.add_space(6.0);
+            let r = ui.add(egui::TextEdit::singleline(text).desired_width(f32::INFINITY));
+            if !r.has_focus() && !r.lost_focus() {
+                r.request_focus();
+            }
+            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("OK").clicked() || enter {
+                    done = Some(true);
+                }
+                if ui.button("Cancel").clicked() {
+                    done = Some(false);
+                }
+            });
+        });
+        if modal.should_close() && done.is_none() {
+            done = Some(false);
+        }
+        let Some(ok) = done else { return };
+        let (kind, name) = self.dialog.take().expect("dialog is open");
+        if !ok {
+            return;
+        }
+        let Some(s) = &mut self.session else { return };
+        let result: Result<PathBuf, String> = match kind {
+            NameDialog::SaveAs => s.save_as(skins, &name).map(|_| s.dir.clone()),
+            NameDialog::Rename => s.rename(skins, &name).map(|_| s.dir.clone()),
+            NameDialog::SaveAsTemplate => s.save_as_template(templates, &name),
+        };
+        match (kind, result) {
+            (NameDialog::SaveAsTemplate, Ok(dir)) => notices.push(
+                NoticeKind::Info,
+                format!(
+                    "Saved template \"{}\"",
+                    dir.file_name().unwrap_or_default().to_string_lossy()
+                ),
+            ),
+            (_, Ok(_)) => {}
+            (_, Err(e)) => notices.push(NoticeKind::Error, e),
+        }
+    }
+
+    /// Saves a second after the last change; otherwise wakes up then.
+    fn autosave(&mut self, ctx: &egui::Context, notices: &mut Notices, now: Instant) {
+        let Some(s) = &mut self.session else { return };
+        match s.autosave_in(now) {
+            Some(wait) if wait.is_zero() => {
+                if let Err(e) = s.save() {
+                    notices.push(NoticeKind::Error, format!("Couldn't save the skin: {e}"));
+                }
+            }
+            Some(wait) => ctx.request_repaint_after(wait),
+            None => {}
+        }
+    }
+}
+
+/// An icon and a word for a button. The text takes the button's own
+/// colour (so it stays readable when the button is selected).
+pub fn label(symbol: &str, text: &str) -> egui::text::LayoutJob {
+    let mut job = icon_text(symbol, text, 14.0);
+    for section in &mut job.sections {
+        section.format.color = egui::Color32::PLACEHOLDER;
+    }
+    job
+}
+
+/// An icon on its own, in the icon font.
+fn sym(symbol: &str, size: f32) -> RichText {
+    RichText::new(symbol).font(icon_font(size))
+}
+
+/// A small section heading.
+/// One outliner row: an eye that shows or hides, then the name.
+fn eye_row(ui: &mut egui::Ui, theme: &Theme, on: &mut bool, symbol: &str, name: &str) {
+    ui.horizontal(|ui| {
+        let eye = if *on { icon::EYE } else { icon::EYE_SLASH };
+        if ui
+            .add(egui::Button::new(sym(eye, 16.0)).frame(false))
+            .on_hover_text(if *on { "Hide" } else { "Show" })
+            .clicked()
+        {
+            *on = !*on;
+        }
+        let color = if *on {
+            theme.text.0
+        } else {
+            theme.text_muted.0
+        };
+        ui.label(RichText::new(symbol).font(icon_font(14.0)).color(color));
+        ui.label(RichText::new(name).color(color));
+    });
+}
+
+fn section(ui: &mut egui::Ui, title: &str) {
+    ui.label(RichText::new(title).strong());
+    ui.add_space(4.0);
+}
+
+/// Puts `c` first in the recent colours.
+fn remember(recent: &mut Vec<[u8; 4]>, c: [u8; 4]) {
+    recent.retain(|&r| r != c);
+    recent.insert(0, c);
+    recent.truncate(RECENT);
+}
+
+/// "Head · front · 12, 10" for texel `xy`.
+fn describe(model: Model, (x, y): (u32, u32)) -> String {
+    let Some(t) = texel_at(model, x, y) else {
+        return format!("{x}, {y}");
+    };
+    let c = cuboids(model)[t.cuboid];
+    let part = match (c.part, c.overlay) {
+        (Part::Head, false) => "Head",
+        (Part::Head, true) => "Hat",
+        (Part::Body, false) => "Body",
+        (Part::Body, true) => "Jacket",
+        (Part::RightArm, false) => "Right arm",
+        (Part::RightArm, true) => "Right sleeve",
+        (Part::LeftArm, false) => "Left arm",
+        (Part::LeftArm, true) => "Left sleeve",
+        (Part::RightLeg, false) => "Right leg",
+        (Part::RightLeg, true) => "Right trouser",
+        (Part::LeftLeg, false) => "Left leg",
+        (Part::LeftLeg, true) => "Left trouser",
+    };
+    let face = match t.face {
+        Face::Top => "top",
+        Face::Bottom => "bottom",
+        Face::Right => "right side",
+        Face::Front => "front",
+        Face::Left => "left side",
+        Face::Back => "back",
+    };
+    format!("{part} · {face} · {x}, {y}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn side_panel_shows_the_other_view() {
+        assert_eq!(ViewMode::default(), ViewMode::ThreeD);
+        assert_eq!(ViewMode::ThreeD.side(), ViewMode::TwoD);
+        assert_eq!(ViewMode::TwoD.side(), ViewMode::ThreeD);
+    }
+
+    #[test]
+    fn texture_rebuilt_only_after_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ed = Editor {
+            session: Some(Session::new_empty(dir.path(), Model::Classic).unwrap()),
+            ..Editor::default()
+        };
+        assert!(ed.refresh());
+        assert!(ed.needs_upload);
+        ed.needs_upload = false;
+        assert!(!ed.refresh(), "nothing changed: no new picture");
+        assert!(!ed.needs_upload);
+        let brush = Brush::default();
+        let s = ed.session.as_mut().unwrap();
+        s.edit(Instant::now(), |d| {
+            tools::stamp(d, Tool::Pencil, &brush, 9, 9, 0)
+        });
+        assert!(ed.refresh());
+    }
+
+    #[test]
+    fn recent_colours_newest_first_and_capped() {
+        let mut r = Vec::new();
+        for i in 0..20u8 {
+            remember(&mut r, [i, 0, 0, 255]);
+        }
+        remember(&mut r, [15, 0, 0, 255]);
+        assert_eq!(r.len(), RECENT);
+        assert_eq!(r[0], [15, 0, 0, 255]);
+        assert_eq!(r.iter().filter(|c| c[0] == 15).count(), 1);
+    }
+
+    #[test]
+    fn describe_names_part_and_face() {
+        assert_eq!(describe(Model::Classic, (9, 9)), "Head · front · 9, 9");
+        assert_eq!(describe(Model::Classic, (41, 9)), "Hat · front · 41, 9");
+        assert_eq!(describe(Model::Classic, (1, 1)), "1, 1");
+    }
+}
