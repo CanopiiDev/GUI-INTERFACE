@@ -83,7 +83,21 @@ impl SavedPalettes {
         if name.is_empty() {
             return;
         }
-        self.store(palettes::from_image(name, skin));
+        let name = self.free_name(name);
+        self.store(palettes::from_image(&name, skin));
+    }
+
+    /// `name`, or `name 2`, `name 3`, … if a palette already has it. Case
+    /// is ignored, as Windows and macOS file names ignore it.
+    fn free_name(&self, name: &str) -> String {
+        let taken = |n: &str| self.list.iter().any(|p| p.name.eq_ignore_ascii_case(n));
+        let mut candidate = name.to_string();
+        let mut n = 2;
+        while taken(&candidate) {
+            candidate = format!("{name} {n}");
+            n += 1;
+        }
+        candidate
     }
 
     /// Adds `color` to the shown palette.
@@ -224,6 +238,32 @@ impl SavedPalettes {
 mod tests {
     use super::*;
     use image::Rgba;
+
+    #[test]
+    fn a_new_palette_never_replaces_one_of_the_same_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = palettes::dir(tmp.path());
+        let mut panel = SavedPalettes::default();
+        panel.open(&dir);
+        let mut skin = RgbaImage::new(64, 64);
+        skin.put_pixel(0, 0, Rgba([9, 8, 7, 255]));
+        panel.create_from("Mine", &skin);
+        panel.add_color([1, 1, 1]);
+        panel.create_from("Mine", &skin);
+        panel.create_from("mine", &skin);
+        let names: Vec<String> = palettes::list(&dir).into_iter().map(|p| p.name).collect();
+        assert_eq!(names, vec!["Mine", "Mine 2", "mine 3"]);
+        assert_eq!(
+            palettes::list(&dir)[0].colors.len(),
+            2,
+            "the first kept its colours"
+        );
+        assert_eq!(
+            panel.current().unwrap().name,
+            "mine 3",
+            "the new one is shown"
+        );
+    }
 
     #[test]
     fn panel_creates_edits_and_deletes_palettes() {

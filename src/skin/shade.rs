@@ -205,6 +205,9 @@ struct SoftArea {
     /// Mean and spread (max − min) of the luminance.
     lum: f32,
     spread: f32,
+    /// The share of texels not in the area's most common colour: 0 for a
+    /// flat colour, high for an area that is already shaded.
+    variety: f32,
     cuboid: usize,
     face: Face,
 }
@@ -259,6 +262,13 @@ fn soft_areas(
                 }
             }
             let n = texels.len() as f32;
+            let mut count: std::collections::HashMap<[u8; 3], usize> =
+                std::collections::HashMap::new();
+            for &(px, py) in &texels {
+                let p = img.get_pixel(px, py).0;
+                *count.entry([p[0], p[1], p[2]]).or_default() += 1;
+            }
+            let most = count.values().copied().max().unwrap_or(0) as f32;
             let mut mean = [0.0; 3];
             let (mut lo, mut hi, mut sum) = (f32::MAX, f32::MIN, 0.0);
             for &(px, py) in &texels {
@@ -276,6 +286,7 @@ fn soft_areas(
                 mean,
                 lum: sum / n,
                 spread: hi - lo,
+                variety: 1.0 - most / n,
                 cuboid: t.cuboid,
                 face: t.face,
             });
@@ -634,6 +645,10 @@ pub fn auto_shade(doc: &SkinDoc) -> ShadeMap {
             // shaded get less; an existing highlight isn't lightened
             // further, nor an existing shadow darkened.
             steps *= adaptive(&img, &area_of, x, y);
+            // An area spread over many close shades is already shaded:
+            // shading it again would stack a second layer. A few details
+            // in a flat area barely count.
+            steps *= (1.0 - area.variety * 1.6).clamp(0.12, 1.0);
             if area.spread > 25.0 {
                 steps *= 0.6;
             }
@@ -659,15 +674,16 @@ pub fn auto_shade(doc: &SkinDoc) -> ShadeMap {
             map.light[i] = (steps as i32 * STEP) as i8;
             // Hue: shadows toward blue (which turns skin and browns toward
             // red, as artists do), light toward yellow; the temperature
-            // moves both. Black's highlights stay cool (charcoal).
+            // moves both, and below zero turns them round (cool light,
+            // warm shadows). Black's highlights stay cool (charcoal).
             let shift = unit(set.color_shift) * look.hue;
             let temp = set.temperature.clamp(-1.0, 1.0) * 0.5;
             let hue = if steps < 0.0 {
-                -(shift + temp).max(0.0) * 8.0 * -steps
+                -(shift + temp) * 8.0 * -steps
             } else if black {
                 -(shift * 0.6) * 8.0 * steps
             } else {
-                (shift * 0.6 + temp).max(0.0) * 8.0 * steps
+                (shift * 0.6 + temp) * 8.0 * steps
             };
             map.hue[i] = hue.round().clamp(-127.0, 127.0) as i8;
             // Saturation: shadows a little richer, light a little paler.
@@ -1125,6 +1141,19 @@ mod tests {
     }
 
     #[test]
+    fn cold_temperature_gives_cool_light_and_warm_shadows() {
+        let mut d = flat(GREY);
+        sun_above(&mut d);
+        d.settings.temperature = -1.0;
+        d.settings.color_shift = 0.0;
+        let m = auto_shade(&d);
+        let darkest = (0..TEXELS).min_by_key(|&i| m.light[i]).unwrap();
+        assert!(m.hue[darkest] > 0, "shadows lean warm");
+        let brightest = (0..TEXELS).max_by_key(|&i| m.light[i]).unwrap();
+        assert!(m.hue[brightest] < 0, "light leans cool");
+    }
+
+    #[test]
     fn shadows_richer_highlights_paler() {
         let m = auto_shade(&flat(SHIRT));
         for i in 0..TEXELS {
@@ -1193,15 +1222,23 @@ mod tests {
 
     #[test]
     fn shaded_skin_changes_little() {
-        // Shade a flat skin and bake it: shading it again adds much less
-        // than the first time (it reads as already shaded).
-        let mut d = flat(SHIRT);
-        d.settings = ShadeSettings::for_preset(Preset::DetailedLotc);
-        d.shade = auto_shade(&d);
-        let first: i32 = d.shade.light.iter().map(|&v| (v as i32).abs()).sum();
-        d.bake();
-        let again: i32 = auto_shade(&d).light.iter().map(|&v| (v as i32).abs()).sum();
-        assert!(again * 2 < first, "again {again} first {first}");
+        // Shade a flat skin and bake it: shading it again, with any
+        // preset, adds at most a quarter of the first pass (it reads as
+        // already shaded).
+        for preset in Preset::ALL {
+            for color in [SHIRT, SKIN_TONE, GREY] {
+                let mut d = flat(color);
+                d.settings = ShadeSettings::for_preset(preset);
+                d.shade = auto_shade(&d);
+                let first: i32 = d.shade.light.iter().map(|&v| (v as i32).abs()).sum();
+                d.bake();
+                let again: i32 = auto_shade(&d).light.iter().map(|&v| (v as i32).abs()).sum();
+                assert!(
+                    again * 4 <= first,
+                    "{preset:?} {color:?}: again {again} first {first}"
+                );
+            }
+        }
     }
 
     #[test]

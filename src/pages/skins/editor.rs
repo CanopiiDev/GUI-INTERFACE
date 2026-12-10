@@ -310,6 +310,7 @@ impl Editor {
                 self.save_now(notices);
                 self.session = Some(s);
                 self.stroke = None;
+                self.shape = None;
                 self.lasso = None;
                 self.selection = Selection::default();
                 self.shade.cancel();
@@ -1074,13 +1075,9 @@ impl Editor {
                     d.palette.remove(i);
                 });
             }
-            if let Some(i) = recolour {
-                s.edit(now, |d| {
-                    let layer = d.active.min(d.layers.len() - 1);
-                    tools::recolor(d, layer, rgb(d.palette[i]), rgb(color));
-                    d.palette[i] = color;
-                });
-            }
+        }
+        if let Some(i) = recolour {
+            self.recolour_palette(i, now);
         }
         if !self.recent.is_empty() {
             ui.add_space(8.0);
@@ -1098,6 +1095,24 @@ impl Editor {
         let session = &self.session;
         self.saved.show(ui, theme, &mut self.brush.color, || {
             session.as_ref().map(|s| s.doc.composite())
+        });
+    }
+
+    /// Recolours palette colour `i` to the brush colour, and every texel
+    /// of it on the active layer.
+    /// Locked parts of the layer stay as they are.
+    fn recolour_palette(&mut self, i: usize, now: Instant) {
+        if self.layer_locked() {
+            return;
+        }
+        let color = self.brush.color;
+        let unlocked = self.unlocked();
+        let Some(s) = &mut self.session else { return };
+        s.edit(now, |d| {
+            let layer = d.active.min(d.layers.len() - 1);
+            let from = rgb(d.palette[i]);
+            tools::recolor_in(d, layer, from, rgb(color), unlocked.as_ref());
+            d.palette[i] = color;
         });
     }
 
@@ -1483,15 +1498,29 @@ impl Editor {
     /// Where tools may paint: the selection (if any) without the locked
     /// base layer or overlay. `None`: everywhere.
     fn mask(&self) -> Option<Selection> {
+        let Some(unlocked) = self.unlocked() else {
+            return (!self.selection.is_empty()).then(|| self.selection.clone());
+        };
+        if self.selection.is_empty() {
+            return Some(unlocked);
+        }
+        // The selection minus the locked part.
+        let model = self.session.as_ref()?.doc.model;
+        let mut locked = Selection::all(model);
+        locked.combine(&unlocked, Combine::Subtract);
+        let mut mask = self.selection.clone();
+        mask.combine(&locked, Combine::Subtract);
+        Some(mask)
+    }
+
+    /// Every texel outside the locked base layer / overlay, or `None`
+    /// when neither is locked.
+    fn unlocked(&self) -> Option<Selection> {
         let model = self.session.as_ref()?.doc.model;
         if !self.lock_base && !self.lock_outer {
-            return (!self.selection.is_empty()).then(|| self.selection.clone());
+            return None;
         }
-        let mut mask = if self.selection.is_empty() {
-            Selection::all(model)
-        } else {
-            self.selection.clone()
-        };
+        let mut all = Selection::all(model);
         let boxes = cuboids(model);
         let mut locked = Selection::default();
         for y in 0..64 {
@@ -1504,8 +1533,8 @@ impl Editor {
                 }
             }
         }
-        mask.combine(&locked, Combine::Subtract);
-        Some(mask)
+        all.combine(&locked, Combine::Subtract);
+        Some(all)
     }
 
     /// Whether the active paint layer is locked.
@@ -1546,7 +1575,8 @@ impl Editor {
 
     /// Clears the selected texels on the active layer: one undo step.
     pub fn delete_selection(&mut self, now: Instant) {
-        if self.layer_locked() {
+        // Nothing selected: nothing to do (not "everything unlocked").
+        if self.layer_locked() || self.selection.is_empty() {
             return;
         }
         let Some(sel) = self.mask() else { return };
@@ -1560,7 +1590,8 @@ impl Editor {
 
     /// Applies the HSL shift to the whole selection: one undo step.
     pub fn shift_selection(&mut self, now: Instant) {
-        if self.layer_locked() {
+        // Nothing selected: nothing to do (not "everything unlocked").
+        if self.layer_locked() || self.selection.is_empty() {
             return;
         }
         let Some(sel) = self.mask() else { return };
@@ -1574,6 +1605,8 @@ impl Editor {
 
     /// A press on texel `t`.
     fn start(&mut self, which: Which, p: Pos2, t: (u32, u32), mods: egui::Modifiers, now: Instant) {
+        // A drag from before (its release missed) never carries over.
+        self.shape = None;
         let Some(s) = &mut self.session else { return };
         // With the Auto-shade panel open a click picks an area to raise or
         // lower; nothing is painted.
@@ -1680,7 +1713,7 @@ impl Editor {
         mask: Option<&Selection>,
         now: Instant,
     ) {
-        let (tool, brush) = (self.tool, self.brush.clone());
+        let (tool, brush, unlocked) = (self.tool, self.brush.clone(), self.unlocked());
         let (Some(shape), Some(s)) = (&self.shape, &mut self.session) else {
             return;
         };
@@ -1695,7 +1728,13 @@ impl Editor {
                 Tool::Rect if flat => tools::rect_texels(from, to),
                 Tool::Move => {
                     let (dx, dy) = (to.0 as i32 - from.0 as i32, to.1 as i32 - from.1 as i32);
-                    moved = Some(tools::move_selection(d, &shape.sel, dx, dy));
+                    moved = Some(tools::move_selection(
+                        d,
+                        &shape.sel,
+                        dx,
+                        dy,
+                        unlocked.as_ref(),
+                    ));
                     return;
                 }
                 _ => return,
@@ -2299,6 +2338,86 @@ mod tests {
         ed.tool = Tool::Fill;
         drag(&mut ed, Which::TwoD, (13, 13), &[]);
         assert_eq!(px(&ed, 13, 13)[3], 0, "base locked: no fill");
+    }
+
+    #[test]
+    fn delete_with_a_lock_and_no_selection_does_nothing() {
+        let (_dir, mut ed) = editor_with_colours();
+        ed.lock_outer = true;
+        assert!(ed.selection.is_empty());
+        ed.delete_selection(Instant::now());
+        ed.shift_selection(Instant::now());
+        assert_eq!(px(&ed, 9, 9), [200, 0, 0, 255]);
+        assert_eq!(px(&ed, 10, 9), [0, 0, 200, 255]);
+    }
+
+    #[test]
+    fn move_respects_the_overlay_lock() {
+        let (_dir, mut ed) = editor_with_colours();
+        let s = ed.session.as_mut().unwrap();
+        s.edit(Instant::now(), |d| {
+            d.layers[0]
+                .pixels
+                .put_pixel(41, 9, image::Rgba([0, 200, 0, 255])); // hat front
+        });
+        ed.tool = Tool::Move;
+        ed.lock_outer = true;
+        ed.selection.insert(41, 9);
+        drag(&mut ed, Which::TwoD, (41, 9), &[(42, 10)]);
+        assert_eq!(px(&ed, 41, 9), [0, 200, 0, 255], "locked: not lifted");
+        assert_eq!(px(&ed, 42, 10)[3], 0, "locked: nothing put down");
+        // A base pixel can't be dropped onto the locked overlay either.
+        ed.selection = Selection::default();
+        ed.selection.insert(9, 9);
+        drag(&mut ed, Which::TwoD, (9, 9), &[(9 + 32, 9)]);
+        assert_eq!(px(&ed, 41, 9), [0, 200, 0, 255]);
+    }
+
+    #[test]
+    fn opening_a_skin_mid_drag_drops_the_drag() {
+        let (dir, mut ed) = editor_with_colours();
+        ed.tool = Tool::Line;
+        let now = Instant::now();
+        ed.start(
+            Which::TwoD,
+            Pos2::ZERO,
+            (20, 21),
+            egui::Modifiers::NONE,
+            now,
+        );
+        ed.continue_stroke((23, 21), now);
+        // The release is missed: another skin is opened mid-drag.
+        let other = Session::new_empty(dir.path(), Model::Slim).unwrap();
+        ed.open(Ok(other), &mut Notices::default());
+        ed.tool = Tool::Pencil;
+        drag(&mut ed, Which::TwoD, (12, 12), &[(13, 12)]);
+        let d = &ed.session.as_ref().unwrap().doc;
+        assert_eq!(d.model, Model::Slim, "still the new skin");
+        assert_eq!(px(&ed, 9, 9)[3], 0, "no pixels from the old skin");
+        assert_eq!(px(&ed, 13, 12), ed.brush.color);
+    }
+
+    #[test]
+    fn palette_recolour_respects_locks() {
+        let (_dir, mut ed) = editor_with_colours();
+        let now = Instant::now();
+        let s = ed.session.as_mut().unwrap();
+        s.edit(now, |d| d.palette = vec![[200, 0, 0, 255]]);
+        ed.brush.color = [1, 2, 3, 255];
+        ed.lock_base = true;
+        ed.recolour_palette(0, now);
+        assert_eq!(px(&ed, 9, 9), [200, 0, 0, 255], "base locked");
+        ed.lock_base = false;
+        ed.session.as_mut().unwrap().doc.layers[0].locked = true;
+        ed.recolour_palette(0, now);
+        assert_eq!(px(&ed, 9, 9), [200, 0, 0, 255], "layer locked");
+        let s = ed.session.as_mut().unwrap();
+        s.doc.layers[0].locked = false;
+        // The base-locked recolour still changed the palette entry (the
+        // overlay could have had that colour): point it back.
+        s.edit(now, |d| d.palette = vec![[200, 0, 0, 255]]);
+        ed.recolour_palette(0, now);
+        assert_eq!(px(&ed, 9, 9), [1, 2, 3, 255], "unlocked: recoloured");
     }
 
     #[test]

@@ -453,12 +453,21 @@ pub fn draw_shape(doc: &mut SkinDoc, texels: &[(u32, u32)], brush: &Brush, limit
 /// lifted (leaving transparency) and put down where they land on the
 /// skin; what falls off the model is dropped. Returns the moved
 /// selection.
-pub fn move_selection(doc: &mut SkinDoc, sel: &Selection, dx: i32, dy: i32) -> Selection {
+pub fn move_selection(
+    doc: &mut SkinDoc,
+    sel: &Selection,
+    dx: i32,
+    dy: i32,
+    allowed: Option<&Selection>,
+) -> Selection {
     let active = doc.active.min(doc.layers.len() - 1);
     let pixels = &mut doc.layers[active].pixels;
+    // Texels outside `allowed` (locked) are neither lifted nor covered.
+    let ok = |x: u32, y: u32| allowed.is_none_or(|a| a.contains(x, y));
     let lifted: Vec<((u32, u32), Rgba<u8>)> = sel
         .texels()
         .into_iter()
+        .filter(|&(x, y)| ok(x, y))
         .map(|(x, y)| ((x, y), *pixels.get_pixel(x, y)))
         .collect();
     for &((x, y), _) in &lifted {
@@ -471,7 +480,7 @@ pub fn move_selection(doc: &mut SkinDoc, sel: &Selection, dx: i32, dy: i32) -> S
             continue;
         }
         let (nx, ny) = (nx as u32, ny as u32);
-        if texel_at(doc.model, nx, ny).is_none() {
+        if texel_at(doc.model, nx, ny).is_none() || !ok(nx, ny) {
             continue;
         }
         pixels.put_pixel(nx, ny, p);
@@ -923,7 +932,7 @@ mod tests {
         let mut sel = Selection::default();
         sel.insert(21, 22);
         sel.insert(22, 22);
-        let moved = move_selection(&mut d, &sel, 2, 3);
+        let moved = move_selection(&mut d, &sel, 2, 3, None);
         assert_eq!(
             d.layers[0].pixels.get_pixel(21, 22)[3],
             0,
@@ -933,7 +942,7 @@ mod tests {
         assert_eq!(*d.layers[0].pixels.get_pixel(24, 25), red);
         assert!(moved.contains(23, 25) && moved.contains(24, 25) && !moved.contains(21, 22));
         // Moving off the model drops what falls off, and nothing else.
-        let gone = move_selection(&mut d, &moved, -60, 0);
+        let gone = move_selection(&mut d, &moved, -60, 0, None);
         assert!(gone.is_empty());
     }
 }
