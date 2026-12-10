@@ -19,7 +19,6 @@ pub enum Tool {
     Lighten,
     /// Hand shading: darker.
     Darken,
-    Line,
     /// Paints the colour with small random light/dark variations.
     Noise,
 }
@@ -84,7 +83,7 @@ fn dab(doc: &mut SkinDoc, tool: Tool, brush: &Brush, x: u32, y: u32, seed: u64) 
     let active = doc.active.min(doc.layers.len() - 1);
     let layer = &mut doc.layers[active].pixels;
     match tool {
-        Tool::Pencil | Tool::Line => layer.put_pixel(x, y, Rgba(brush.color)),
+        Tool::Pencil => layer.put_pixel(x, y, Rgba(brush.color)),
         Tool::Eraser => layer.put_pixel(x, y, Rgba([0, 0, 0, 0])),
         Tool::Noise => {
             // −1..1, the same for the same seed and texel.
@@ -155,33 +154,6 @@ pub fn fill(doc: &mut SkinDoc, x: u32, y: u32, color: [u8; 4], mirrored: bool) {
             if py > 0 {
                 todo.push((px, py - 1));
             }
-        }
-    }
-}
-
-/// A straight line of `tool` dabs from `from` to `to`.
-pub fn line(doc: &mut SkinDoc, tool: Tool, brush: &Brush, from: (u32, u32), to: (u32, u32)) {
-    // Bresenham's line.
-    let (mut x, mut y) = (from.0 as i64, from.1 as i64);
-    let (x1, y1) = (to.0 as i64, to.1 as i64);
-    let (dx, dy) = ((x1 - x).abs(), -(y1 - y).abs());
-    let (sx, sy) = (if x < x1 { 1 } else { -1 }, if y < y1 { 1 } else { -1 });
-    let mut err = dx + dy;
-    loop {
-        if texel_at(doc.model, x as u32, y as u32).is_some() {
-            stamp(doc, tool, brush, x as u32, y as u32, (x * 64 + y) as u64);
-        }
-        if x == x1 && y == y1 {
-            break;
-        }
-        let e2 = 2 * err;
-        if e2 >= dy {
-            err += dy;
-            x += sx;
-        }
-        if e2 <= dx {
-            err += dx;
-            y += sy;
         }
     }
 }
@@ -381,16 +353,6 @@ mod tests {
         let distinct: std::collections::HashSet<_> =
             img.pixels().filter(|p| p[3] > 0).map(|p| p.0).collect();
         assert!(distinct.len() > 3, "noise varies the colour");
-    }
-
-    #[test]
-    fn line_skips_unowned_texels() {
-        let mut d = doc();
-        line(&mut d, Tool::Pencil, &brush(1), (0, 2), (30, 2));
-        assert_eq!(at(&d, 0, 3, 2)[3], 0, "x 0..8 of row 2 is unused");
-        assert_eq!(at(&d, 0, 10, 2)[3], 255, "head top");
-        assert_eq!(at(&d, 0, 20, 2)[3], 255, "head bottom");
-        assert_eq!(at(&d, 0, 26, 2)[3], 0);
     }
 
     #[test]

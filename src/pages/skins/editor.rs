@@ -78,8 +78,6 @@ struct Stroke {
     last: Pos2,
     /// The texel painted last, so a slow drag doesn't paint it twice.
     last_texel: Option<(u32, u32)>,
-    /// For the Line tool: where it started.
-    line_from: Option<(u32, u32)>,
 }
 
 /// A name prompt.
@@ -599,7 +597,6 @@ impl Editor {
                 icon::EYEDROPPER,
                 "Pick colour (or Alt+click)",
             ),
-            (Tool::Line, icon::LINE_SEGMENT, "Line"),
             (Tool::Noise, icon::DOTS_NINE, "Noise brush"),
             (Tool::Lighten, icon::SUN, "Lighter (hand shading)"),
             (Tool::Darken, icon::MOON, "Darker (hand shading)"),
@@ -1032,22 +1029,7 @@ impl Editor {
             }
         }
         if released {
-            if let Some(st) = self.stroke.take()
-                && st.which == which
-            {
-                if let (Some(from), Some(to)) = (st.line_from, pos.and_then(map)) {
-                    let brush = self.brush.clone();
-                    if let Some(s) = &mut self.session {
-                        s.edit(now, |d| tools::line(d, Tool::Line, &brush, from, to));
-                    }
-                }
-                if let Some(s) = &mut self.session {
-                    s.end_stroke();
-                }
-            } else if let Some(st) = self.stroke {
-                // Released over the other canvas: keep it for that one.
-                self.stroke = Some(st);
-            }
+            self.release(which);
             self.orbiting = false;
         }
         // Camera: right/middle drag (or left on the background) and scroll.
@@ -1071,6 +1053,17 @@ impl Editor {
         resp.hover_pos().and_then(map)
     }
 
+    /// The mouse button went up over canvas `which`.
+    fn release(&mut self, which: Which) {
+        // Both canvases see the release; only the stroke's own one ends it.
+        if self.stroke.is_some_and(|st| st.which == which) {
+            self.stroke = None;
+            if let Some(s) = &mut self.session {
+                s.end_stroke();
+            }
+        }
+    }
+
     /// A press on texel `t`.
     fn start(&mut self, which: Which, p: Pos2, t: (u32, u32), mods: egui::Modifiers, now: Instant) {
         let Some(s) = &mut self.session else { return };
@@ -1086,10 +1079,7 @@ impl Editor {
             }
             return;
         }
-        if matches!(
-            self.tool,
-            Tool::Pencil | Tool::Fill | Tool::Line | Tool::Noise
-        ) {
+        if matches!(self.tool, Tool::Pencil | Tool::Fill | Tool::Noise) {
             remember(&mut self.recent, self.brush.color);
         }
         match self.tool {
@@ -1106,21 +1096,12 @@ impl Editor {
                     s.edit(now, |d| tools::fill(d, t.0, t.1, color, mirror));
                 }
             }
-            Tool::Line => {
-                self.stroke = Some(Stroke {
-                    which,
-                    last: p,
-                    last_texel: None,
-                    line_from: Some(t),
-                });
-            }
             _ => {
                 s.begin_stroke();
                 self.stroke = Some(Stroke {
                     which,
                     last: p,
                     last_texel: None,
-                    line_from: None,
                 });
                 self.continue_stroke(t, now);
             }
@@ -1130,7 +1111,7 @@ impl Editor {
     /// One more texel of the brush stroke.
     fn continue_stroke(&mut self, t: (u32, u32), now: Instant) {
         let Some(st) = &mut self.stroke else { return };
-        if st.line_from.is_some() || st.last_texel == Some(t) {
+        if st.last_texel == Some(t) {
             return;
         }
         st.last_texel = Some(t);
@@ -1400,6 +1381,36 @@ mod tests {
         assert_eq!(ed.session.as_ref().unwrap().dir, other);
         assert_eq!(Session::open(&first).unwrap().doc.layers, edited.layers);
         assert_eq!(notices.iter().count(), 0);
+    }
+
+    #[test]
+    fn a_stroke_ends_on_its_own_canvas() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ed = Editor {
+            session: Some(Session::new_empty(dir.path(), Model::Classic).unwrap()),
+            ..Editor::default()
+        };
+        let now = Instant::now();
+        ed.start(
+            Which::ThreeD,
+            Pos2::ZERO,
+            (9, 9),
+            egui::Modifiers::NONE,
+            now,
+        );
+        // The 2D canvas is drawn first and sees the release too.
+        ed.release(Which::TwoD);
+        assert!(
+            ed.stroke.is_some(),
+            "a 3D stroke isn't the 2D canvas's to end"
+        );
+        ed.release(Which::ThreeD);
+        assert!(ed.stroke.is_none());
+        // The stroke is one undo step on its own: a later fill isn't part of it.
+        let s = ed.session.as_mut().unwrap();
+        s.edit(now, |d| tools::fill(d, 40, 10, [1, 2, 3, 255], false));
+        assert!(s.undo(now));
+        assert!(s.can_undo(), "the stroke is still there to undo");
     }
 
     #[test]

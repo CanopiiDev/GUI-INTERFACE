@@ -343,7 +343,9 @@ mod tests {
         };
         s.edit(Instant::now(), |d| {
             tools::fill(d, 22, 24, shirt.color, false);
-            tools::line(d, Tool::Line, &belt, (20, 30), (27, 30));
+            for x in 20..=27 {
+                tools::stamp(d, Tool::Pencil, &belt, x, 30, 0);
+            }
         });
         s
     }

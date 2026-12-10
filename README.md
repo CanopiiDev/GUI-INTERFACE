@@ -71,7 +71,7 @@ Open **Skins** in the rail. It has three views:
   save as template, export PNG), **Edit** (undo, redo), the arm width (**Classic** 4 px or
   **Slim** 3 px), undo/redo, the skin's name (• means not saved yet; it saves itself after a
   second) and **Export PNG**.
-- **Tool bar**: pencil, eraser, fill, colour picker, line, noise brush, and lighter/darker
+- **Tool bar**: pencil, eraser, fill, colour picker, noise brush, and lighter/darker
   for shading by hand; then the brush size and **Mirror** (paints the other arm or leg too).
   Fill with `Shift` changes that colour everywhere on the layer.
 - **Viewport**: the player in 3D on a grid floor, or the flat texture (**3D | 2D**). Drag
