@@ -17,6 +17,8 @@ mod profile;
 mod settings;
 mod shell;
 mod shortcut;
+#[allow(dead_code)] // wired into the Skins page in a later step
+mod skin;
 mod theme;
 mod update;
 mod updater;
