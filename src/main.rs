@@ -16,6 +16,7 @@ mod pages;
 mod profile;
 mod settings;
 mod shell;
+mod shortcut;
 mod theme;
 mod update;
 mod updater;

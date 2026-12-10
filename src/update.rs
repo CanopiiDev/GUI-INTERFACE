@@ -76,6 +76,18 @@ pub fn display_version() -> &'static str {
     release_version().unwrap_or(env!("CARGO_PKG_VERSION"))
 }
 
+/// The "Pecchi was updated to …" message to show once after an update:
+/// `previous` is the version that ran last time (from the app config),
+/// `returning` whether this computer used Pecchi before (versions before
+/// 0.1.7 didn't record `previous`), `running` the version running now.
+pub fn updated_notice(previous: Option<&str>, returning: bool, running: &str) -> Option<String> {
+    let updated = match previous {
+        Some(previous) => previous != running,
+        None => returning,
+    };
+    updated.then(|| format!("Pecchi was updated to {running}"))
+}
+
 /// Reads "1.2.3" or "v1.2.3".
 pub fn parse_version(s: &str) -> Option<(u64, u64, u64)> {
     let s = s.strip_prefix('v').unwrap_or(s);
@@ -372,6 +384,17 @@ mod tests {
             sha256_hex(b"abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    #[test]
+    fn updated_notice_once_after_an_update() {
+        let msg = Some("Pecchi was updated to 0.1.7".to_string());
+        assert_eq!(updated_notice(Some("0.1.6"), true, "0.1.7"), msg);
+        // Versions before 0.1.7 didn't record themselves.
+        assert_eq!(updated_notice(None, true, "0.1.7"), msg);
+        // Same version again, or a brand-new user: nothing to say.
+        assert_eq!(updated_notice(Some("0.1.7"), true, "0.1.7"), None);
+        assert_eq!(updated_notice(None, false, "0.1.7"), None);
     }
 
     #[test]

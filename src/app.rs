@@ -16,6 +16,7 @@ use crate::shell::settings_overlay::{SettingsOverlay, SettingsSection, WindowPre
 use crate::shell::sidebar::{self, SIDEBAR_WIDTH};
 use crate::shell::title_bar::{self, TITLE_BAR_HEIGHT};
 use crate::shell::user_panel::{self, USER_PANEL_HEIGHT};
+use crate::shortcut;
 use crate::theme::apply;
 use crate::theme::background::{Background, load_image};
 use crate::theme::{self, Theme};
@@ -131,6 +132,40 @@ impl PecchiApp {
         {
             config.autostart_path = Some(path.clone());
             if let Some(dir) = &config_dir
+                && let Err(e) = config.save_to(dir)
+            {
+                notices.push(NoticeKind::Error, format!("Couldn't save app config: {e}"));
+            }
+        }
+        // GitHub builds: say once that an update worked, and put shortcuts on
+        // the Desktop and in the Start menu the first time (Windows only).
+        if let Some(running) = update::release_version() {
+            let returning = config.last_vault.is_some();
+            let mut changed = false;
+            if let Some(msg) =
+                update::updated_notice(config.last_version.as_deref(), returning, running)
+            {
+                notices.push(NoticeKind::Info, msg);
+            }
+            if config.last_version.as_deref() != Some(running) {
+                config.last_version = Some(running.to_string());
+                changed = true;
+            }
+            if let Some(path) = &exe
+                && shortcut::should_create(&config, true, cfg!(windows))
+            {
+                // Tried once: a shortcut the user deletes is not made again.
+                config.shortcuts_created = true;
+                changed = true;
+                if let Err(e) = shortcut::create_all(path) {
+                    notices.push(
+                        NoticeKind::Error,
+                        format!("Couldn't create the desktop shortcut: {e}"),
+                    );
+                }
+            }
+            if changed
+                && let Some(dir) = &config_dir
                 && let Err(e) = config.save_to(dir)
             {
                 notices.push(NoticeKind::Error, format!("Couldn't save app config: {e}"));

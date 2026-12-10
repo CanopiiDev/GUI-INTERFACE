@@ -26,6 +26,12 @@ pub struct AppConfig {
     /// be registered again (see `autostart::sync_on_start`). Whether
     /// autostart is on is always read from the OS, not from here.
     pub autostart_path: Option<PathBuf>,
+    /// Whether the Desktop and Start-menu shortcuts were made (see
+    /// `shortcut`). Set once, so a shortcut the user deletes stays deleted.
+    pub shortcuts_created: bool,
+    /// The version that ran last time, to say "Pecchi was updated" once
+    /// after an update. `None` before the first GitHub build ran.
+    pub last_version: Option<String>,
 }
 
 impl AppConfig {

@@ -94,6 +94,45 @@ fn leaf_distance(p: Pos2) -> f32 {
     (unit.length() - 1.0) * LEAF_RADII.0.min(LEAF_RADII.1)
 }
 
+/// The mark as a Windows `.ico` file holding one PNG per size.
+/// Windows uses it as the `.exe`'s icon (embedded by `build.rs`), which
+/// also shows on the Desktop and Start-menu shortcuts.
+#[cfg(test)] // only used to (re)generate assets/pecchi.ico
+pub fn icon_ico(sizes: &[u32]) -> Vec<u8> {
+    // Each size as a PNG (Windows Vista and later read PNGs inside .ico).
+    let pngs: Vec<Vec<u8>> = sizes
+        .iter()
+        .map(|&size| {
+            let img = image::RgbaImage::from_raw(size, size, icon_data(size).rgba)
+                .expect("icon_data gives size×size RGBA pixels");
+            let mut png = std::io::Cursor::new(Vec::new());
+            img.write_to(&mut png, image::ImageFormat::Png)
+                .expect("encoding a PNG in memory can't fail");
+            png.into_inner()
+        })
+        .collect();
+    // Header: reserved, type 1 (icon), number of images.
+    let mut ico = Vec::new();
+    for v in [0u16, 1, sizes.len() as u16] {
+        ico.extend_from_slice(&v.to_le_bytes());
+    }
+    // One 16-byte directory entry per image, then the images themselves.
+    let mut offset = 6 + 16 * sizes.len() as u32;
+    for (&size, png) in sizes.iter().zip(&pngs) {
+        let side = if size >= 256 { 0 } else { size as u8 }; // 0 means 256
+        ico.extend_from_slice(&[side, side, 0, 0]); // width, height, colours, reserved
+        ico.extend_from_slice(&1u16.to_le_bytes()); // colour planes
+        ico.extend_from_slice(&32u16.to_le_bytes()); // bits per pixel
+        ico.extend_from_slice(&(png.len() as u32).to_le_bytes());
+        ico.extend_from_slice(&offset.to_le_bytes());
+        offset += png.len() as u32;
+    }
+    for png in pngs {
+        ico.extend_from_slice(&png);
+    }
+    ico
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
