@@ -551,7 +551,7 @@ impl Editor {
                 }
                 let export = egui::Button::new(job).fill(cx.theme.accent.0);
                 if ui.add(export).clicked() {
-                    self.export(cx.notices);
+                    self.export(cx.notices, None);
                 }
                 if let Some(s) = &self.session {
                     let saved = if s.autosave_in(now).is_some() {
@@ -648,7 +648,24 @@ impl Editor {
             .clicked()
         {
             ui.close();
-            self.export(notices);
+            self.export(notices, None);
+        }
+        // The same skin, redrawn for the other arm width.
+        let other = match self.session.as_ref().map(|s| s.doc.model) {
+            Some(Model::Slim) => Model::Classic,
+            _ => Model::Slim,
+        };
+        let text = match other {
+            Model::Classic => "Export as Classic (4 px arms)…",
+            Model::Slim => "Export as Slim (3 px arms)…",
+        };
+        if ui
+            .add_enabled(has, egui::Button::new(text))
+            .on_hover_text("Converts the arms in the exported PNG; the skin itself stays as it is")
+            .clicked()
+        {
+            ui.close();
+            self.export(notices, Some(other));
         }
     }
 
@@ -662,15 +679,22 @@ impl Editor {
         }
     }
 
-    /// Asks where to put the finished PNG and writes it.
-    fn export(&mut self, notices: &mut Notices) {
+    /// Asks where to put the finished PNG and writes it, with `model`'s
+    /// arms (`None`: the skin's own).
+    fn export(&mut self, notices: &mut Notices, model: Option<Model>) {
         let Some(s) = &self.session else { return };
+        let model = model.unwrap_or(s.doc.model);
+        let name = if model == s.doc.model {
+            format!("{}.png", s.doc.name)
+        } else {
+            format!("{} ({}).png", s.doc.name, model_name(model))
+        };
         if let Some(path) = rfd::FileDialog::new()
             .add_filter("PNG", &["png"])
-            .set_file_name(format!("{}.png", s.doc.name))
+            .set_file_name(name)
             .save_file()
         {
-            match store::export_png(&s.doc, &path) {
+            match store::export_png(&s.doc, &path, model) {
                 Ok(()) => notices.push(NoticeKind::Info, format!("Exported {}", path.display())),
                 Err(e) => notices.push(NoticeKind::Error, format!("Couldn't export: {e}")),
             }
@@ -1769,6 +1793,14 @@ fn eye_row(ui: &mut egui::Ui, theme: &Theme, on: &mut bool, symbol: &str, name: 
 }
 
 /// A panel that folds away with a click on its title.
+/// "Classic" or "Slim".
+fn model_name(model: Model) -> &'static str {
+    match model {
+        Model::Classic => "Classic",
+        Model::Slim => "Slim",
+    }
+}
+
 /// A lock button: when on, the tools don't paint on `what`.
 fn lock_toggle(ui: &mut egui::Ui, on: &mut bool, what: &str) {
     let symbol = if *on {

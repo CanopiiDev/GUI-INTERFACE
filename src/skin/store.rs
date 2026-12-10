@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use super::doc::{
     HeightOverride, MaterialOverride, PaintLayer, ShadeMap, ShadeSettings, SkinDoc, TEXELS,
 };
-use super::layout::{Model, SKIN, upgrade_legacy};
+use super::layout::{Face, Model, Part, SKIN, cuboids, upgrade_legacy};
 use crate::vault::{Vault, save_json};
 
 /// The folder holding every skin of `vault`.
@@ -253,11 +253,63 @@ fn guess_model(img: &RgbaImage) -> Model {
     }
 }
 
-/// Writes the finished skin of `doc` to `path` as a PNG.
-pub fn export_png(doc: &SkinDoc, path: &Path) -> io::Result<()> {
-    doc.composite()
+/// Writes the finished skin of `doc` to `path` as a PNG with `model`'s
+/// arms (converted when that isn't the skin's own model).
+pub fn export_png(doc: &SkinDoc, path: &Path, model: Model) -> io::Result<()> {
+    convert_model(&doc.composite(), doc.model, model)
         .save_with_format(path, image::ImageFormat::Png)
         .map_err(io::Error::other)
+}
+
+/// `img` painted for `from`'s arms, redrawn for `to`'s.
+///
+/// Only the arms differ: their front, back, top and bottom are 4 texels
+/// wide on Classic and 3 on Slim, which also shifts where the faces sit.
+/// Each arm face is redrawn column by column: to Slim the third column
+/// is left out, to Classic the second is drawn twice, so the outer
+/// columns (where the edge detail is) always survive.
+pub fn convert_model(img: &RgbaImage, from: Model, to: Model) -> RgbaImage {
+    if from == to {
+        return img.clone();
+    }
+    let (src, dst) = (cuboids(from), cuboids(to));
+    let is_arm = |p: Part| matches!(p, Part::RightArm | Part::LeftArm);
+    let mut out = img.clone();
+    // Clear the old arms first, so Slim's two spare columns end up empty.
+    for c in src.iter().filter(|c| is_arm(c.part)) {
+        for face in Face::ALL {
+            let r = c.face_rect(face);
+            for y in r.y..r.y + r.h {
+                for x in r.x..r.x + r.w {
+                    out.put_pixel(x, y, Rgba([0, 0, 0, 0]));
+                }
+            }
+        }
+    }
+    // The boxes are in the same order for both models.
+    for (s, d) in src.iter().zip(&dst).filter(|(s, _)| is_arm(s.part)) {
+        for face in Face::ALL {
+            let (sr, dr) = (s.face_rect(face), d.face_rect(face));
+            for v in 0..dr.h {
+                for u in 0..dr.w {
+                    let su = source_column(u, dr.w, sr.w);
+                    out.put_pixel(dr.x + u, dr.y + v, *img.get_pixel(sr.x + su, sr.y + v));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Which of `from` columns column `u` of a face `to` wide is drawn from.
+fn source_column(u: u32, to: u32, from: u32) -> u32 {
+    match (from, to) {
+        // 4 → 3: columns 0, 1, 3.
+        (4, 3) => [0, 1, 3][u as usize],
+        // 3 → 4: columns 0, 1, 1, 2.
+        (3, 4) => [0, 1, 1, 2][u as usize],
+        _ => u.min(from - 1),
+    }
 }
 
 /// Something in a skins folder.
@@ -481,9 +533,88 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let d = sample();
         let path = dir.path().join("out.png");
-        export_png(&d, &path).unwrap();
+        export_png(&d, &path, d.model).unwrap();
         let png = image::open(&path).unwrap().to_rgba8();
         assert_eq!(png, d.composite());
+    }
+
+    /// A Classic skin with every arm texel a colour of its own.
+    fn painted_arms() -> RgbaImage {
+        let mut img = RgbaImage::new(SKIN, SKIN);
+        for c in cuboids(Model::Classic) {
+            if matches!(c.part, Part::RightArm | Part::LeftArm) {
+                for face in Face::ALL {
+                    let r = c.face_rect(face);
+                    for y in r.y..r.y + r.h {
+                        for x in r.x..r.x + r.w {
+                            img.put_pixel(x, y, Rgba([x as u8, y as u8, 200, 255]));
+                        }
+                    }
+                }
+            }
+        }
+        // Something that isn't an arm stays as it is.
+        img.put_pixel(9, 9, Rgba([1, 2, 3, 255]));
+        img
+    }
+
+    #[test]
+    fn classic_to_slim_to_classic_keeps_the_outer_columns() {
+        let classic = painted_arms();
+        let slim = convert_model(&classic, Model::Classic, Model::Slim);
+        assert_eq!(guess_model(&slim), Model::Slim, "spare columns empty");
+        assert_eq!(slim.get_pixel(9, 9).0, [1, 2, 3, 255]);
+        let back = convert_model(&slim, Model::Slim, Model::Classic);
+        for c in cuboids(Model::Classic) {
+            if !matches!(c.part, Part::RightArm | Part::LeftArm) {
+                continue;
+            }
+            for face in Face::ALL {
+                let r = c.face_rect(face);
+                // The outer columns of every face, and all of the
+                // 4-wide side faces, come back unchanged.
+                let cols: Vec<u32> = if r.w == 4 && matches!(face, Face::Right | Face::Left) {
+                    (0..4).collect()
+                } else {
+                    vec![0, r.w - 1]
+                };
+                for y in r.y..r.y + r.h {
+                    for &u in &cols {
+                        let x = r.x + u;
+                        assert_eq!(
+                            back.get_pixel(x, y),
+                            classic.get_pixel(x, y),
+                            "{:?} {face:?} at ({x},{y})",
+                            c.part
+                        );
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            convert_model(&classic, Model::Classic, Model::Classic),
+            classic
+        );
+    }
+
+    #[test]
+    fn export_is_64x64_rgba_with_alpha() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut d = sample();
+        d.layers[0].pixels = painted_arms();
+        d.model = Model::Classic;
+        let path = dir.path().join("slim.png");
+        export_png(&d, &path, Model::Slim).unwrap();
+        let png = image::open(&path).unwrap();
+        assert_eq!(png.color(), image::ColorType::Rgba8);
+        let png = png.to_rgba8();
+        assert_eq!(png.dimensions(), (64, 64));
+        assert_eq!(png.get_pixel(0, 0)[3], 0, "unused areas stay transparent");
+        assert_eq!(guess_model(&png), Model::Slim, "written with Slim arms");
+        assert_eq!(
+            png,
+            convert_model(&d.composite(), Model::Classic, Model::Slim)
+        );
     }
 
     #[test]
@@ -502,7 +633,7 @@ mod tests {
         assert_eq!(model, Model::Slim);
         assert_eq!(img, doc.composite());
         let png = dir.path().join("loose.png");
-        export_png(&doc, &png).unwrap();
+        export_png(&doc, &png, doc.model).unwrap();
         let loose = SkinEntry {
             name: "loose".into(),
             dir: None,
