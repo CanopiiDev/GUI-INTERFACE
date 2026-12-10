@@ -37,7 +37,7 @@ use crate::notices::{NoticeKind, Notices};
 use crate::pages::AppContext;
 use crate::shell::widgets::{empty_message, icon_text};
 use crate::skin::layout::{Face, Model, Part, cuboids, texel_at};
-use crate::skin::session::Session;
+use crate::skin::session::{AUTOSAVE_DELAY, Session};
 use crate::skin::tools::{self, Brush, Tool};
 use crate::skin::view3d::{self, Camera, ViewAngle, Visibility};
 use crate::skin::{store, templates};
@@ -121,6 +121,8 @@ pub struct Editor {
     hover_now: Option<(u32, u32)>,
     /// Left-dragging the 3D background turns the camera.
     orbiting: bool,
+    /// The last autosave failed (so the warning isn't repeated each retry).
+    save_failing: bool,
     /// Varies the Noise tool from dab to dab.
     seed: u64,
     dialog: Option<(NameDialog, String)>,
@@ -1173,11 +1175,17 @@ impl Editor {
     fn autosave(&mut self, ctx: &egui::Context, notices: &mut Notices, now: Instant) {
         let Some(s) = &mut self.session else { return };
         match s.autosave_in(now) {
-            Some(wait) if wait.is_zero() => {
-                if let Err(e) = s.save() {
-                    notices.push(NoticeKind::Error, format!("Couldn't save the skin: {e}"));
+            Some(wait) if wait.is_zero() => match s.autosave(now) {
+                Ok(()) => self.save_failing = false,
+                Err(e) => {
+                    // Tried again a second later; one warning per failing streak.
+                    if !self.save_failing {
+                        notices.push(NoticeKind::Error, format!("Couldn't save the skin: {e}"));
+                    }
+                    self.save_failing = true;
+                    ctx.request_repaint_after(AUTOSAVE_DELAY);
                 }
-            }
+            },
             Some(wait) => ctx.request_repaint_after(wait),
             None => {}
         }
@@ -1281,6 +1289,7 @@ fn describe(model: Model, (x, y): (u32, u32)) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[test]
     fn side_panel_shows_the_other_view() {
@@ -1307,6 +1316,30 @@ mod tests {
             tools::stamp(d, Tool::Pencil, &brush, 9, 9, 0)
         });
         assert!(ed.refresh());
+    }
+
+    #[test]
+    fn failing_autosave_warns_once_and_waits() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ed = Editor {
+            session: Some(Session::new_empty(dir.path(), Model::Classic).unwrap()),
+            ..Editor::default()
+        };
+        let t0 = Instant::now();
+        let s = ed.session.as_mut().unwrap();
+        s.edit(t0, |d| {
+            tools::stamp(d, Tool::Pencil, &Brush::default(), 9, 9, 0)
+        });
+        let folder = s.dir.clone();
+        std::fs::remove_dir_all(&folder).unwrap();
+        std::fs::write(&folder, b"in the way").unwrap();
+        let ctx = egui::Context::default();
+        let mut notices = Notices::default();
+        for frame in 0..190 {
+            let now = t0 + Duration::from_secs(2) + Duration::from_millis(frame * 16);
+            ed.autosave(&ctx, &mut notices, now);
+        }
+        assert_eq!(notices.iter().count(), 1, "one warning, not one per frame");
     }
 
     #[test]
