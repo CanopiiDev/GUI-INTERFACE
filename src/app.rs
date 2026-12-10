@@ -19,6 +19,8 @@ use crate::shell::user_panel::{self, USER_PANEL_HEIGHT};
 use crate::theme::apply;
 use crate::theme::background::{Background, load_image};
 use crate::theme::{self, Theme};
+use crate::update;
+use crate::updater::{UpdateEvent, UpdateState, Updater};
 use crate::vault::{FileKey, file_key};
 use crate::workspace::Workspace;
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers};
@@ -62,6 +64,10 @@ pub struct PecchiApp {
     /// Minimise on the first frame (started at login with "Start
     /// minimised" on). egui 0.38 has no builder option for this.
     pending_minimize: bool,
+    /// Looks for a newer release on GitHub and installs it.
+    updater: Updater,
+    /// When the update toast appeared (for its slide-in).
+    update_shown_at: Option<Instant>,
     /// The mini profile card above the user panel.
     profile_card: ProfileCard,
     /// What is open on top of the main window, in stacking order.
@@ -130,6 +136,17 @@ impl PecchiApp {
                 notices.push(NoticeKind::Error, format!("Couldn't save app config: {e}"));
             }
         }
+        // Builds made by GitHub look for a newer release in the background;
+        // local builds (`cargo run`) don't.
+        let mut updater = Updater::default();
+        if let Some(current) = update::release_version() {
+            let url = update::latest_url();
+            let ctx = cc.egui_ctx.clone();
+            updater.start_check(
+                move || update::check(&url, current),
+                move || ctx.request_repaint(),
+            );
+        }
         // A returning user (their vault went missing) keeps the start-up
         // choice the computer has now; someone new gets the switch on.
         let first_run = FirstRun::new(
@@ -152,6 +169,8 @@ impl PecchiApp {
             autosave: Debouncer::new(AUTOSAVE_DELAY),
             decorations_applied,
             pending_minimize,
+            updater,
+            update_shown_at: None,
             window_size: None,
             profile_card: ProfileCard::default(),
             layers: Layers::default(),
@@ -267,17 +286,88 @@ impl PecchiApp {
         }
     }
 
-    /// Draws the notices as toasts in the bottom-right corner, newest at
-    /// the bottom. A new toast slides in from the right.
+    /// Acts on a finished update job: restart into the new version, or say
+    /// why the update failed.
+    fn handle_update(&mut self, ctx: &egui::Context) {
+        match self.updater.poll() {
+            Some(UpdateEvent::Installed(exe)) => {
+                // Save everything first, so the new version opens it all.
+                self.autosave.flush();
+                if let Some(ws) = &mut self.workspace {
+                    ws.save_dirty(&mut self.notices);
+                }
+                self.save_app_config();
+                match update::restart(&exe) {
+                    Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                    Err(e) => self.notices.push(NoticeKind::Error, e),
+                }
+            }
+            Some(UpdateEvent::Failed(e)) => self
+                .notices
+                .push(NoticeKind::Error, format!("Couldn't update Pecchi: {e}")),
+            None => {}
+        }
+    }
+
+    /// Starts downloading and installing the offered update.
+    fn start_update(&mut self, ctx: &egui::Context) {
+        let ctx = ctx.clone();
+        self.updater.start_download(
+            |release| {
+                let dest = std::env::temp_dir().join(format!(
+                    "pecchi-update-{}{}",
+                    release.version,
+                    std::env::consts::EXE_SUFFIX
+                ));
+                update::download(&release, &dest)?;
+                update::install(&dest)
+            },
+            move || ctx.request_repaint(),
+        );
+    }
+
+    /// Draws the update toast (lowest) and the notices above it in the
+    /// bottom-right corner, newest notice at the bottom. A new toast slides
+    /// in from the right.
     fn show_notices(&mut self, ctx: &egui::Context) {
-        if self.notices.is_empty() {
+        let update = self.updater.visible().cloned();
+        if update.is_none() {
+            self.update_shown_at = None;
+        }
+        if self.notices.is_empty() && update.is_none() {
             return;
         }
         let theme = self.theme();
         let now = Instant::now();
-        let mut dismissed = None;
         let mut bottom = 16.0;
         let mut sliding = false;
+        if let Some(state) = update {
+            let since = *self.update_shown_at.get_or_insert(now);
+            let (text, button) = match &state {
+                UpdateState::Downloading(r) => (format!("Downloading Pecchi {}…", r.version), None),
+                UpdateState::Available(r) => {
+                    (format!("Pecchi {} is available", r.version), Some("Update"))
+                }
+                _ => (String::new(), None),
+            };
+            let mut clicks = ToastClicks::default();
+            let area = egui::Area::new(egui::Id::unique("update toast"))
+                .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -bottom))
+                .order(egui::Order::Foreground)
+                .show(ctx, |ui| {
+                    let symbol = egui_phosphor::regular::ARROW_CIRCLE_UP;
+                    let busy = matches!(state, UpdateState::Downloading(_));
+                    clicks = toast(ui, &theme, theme.accent.0, symbol, &text, button, busy);
+                });
+            slide_in(ctx, &area.response, since, now, &mut bottom, &mut sliding);
+            if clicks.action {
+                self.start_update(ctx);
+            } else if clicks.closed {
+                self.updater.dismiss();
+            }
+        }
+
+        let mut dismissed = None;
         let notices: Vec<_> = self.notices.iter().cloned().enumerate().collect();
         // Newest first, from the bottom up.
         for (i, notice) in notices.into_iter().rev() {
@@ -289,21 +379,18 @@ impl PecchiApp {
                 .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -bottom))
                 .order(egui::Order::Foreground)
                 .show(ctx, |ui| {
-                    if toast(ui, &theme, stripe, symbol, &notice.text) {
+                    if toast(ui, &theme, stripe, symbol, &notice.text, None, false).closed {
                         dismissed = Some(i);
                     }
                 });
-            bottom += area.response.rect.height() + 8.0;
-            // Slide in over 0.2 s (ease-out), then stay put.
-            let t = (now.saturating_duration_since(notice.created).as_secs_f32() / TOAST_SLIDE)
-                .clamp(0.0, 1.0);
-            let offset = (1.0 - t) * (1.0 - t) * (area.response.rect.width() + 16.0);
-            sliding |= t < 1.0;
-            ctx.set_transform_layer(
-                area.response.layer_id,
-                egui::emath::TSTransform::from_translation(egui::vec2(offset, 0.0)),
+            slide_in(
+                ctx,
+                &area.response,
+                notice.created,
+                now,
+                &mut bottom,
+                &mut sliding,
             );
-            ctx.move_to_top(area.response.layer_id);
         }
         if let Some(i) = dismissed {
             self.notices.dismiss(i);
@@ -316,16 +403,50 @@ impl PecchiApp {
     }
 }
 
+/// Slides the toast in `area` in from the right over [`TOAST_SLIDE`]
+/// seconds after `since` (ease-out), and raises `bottom` above it for the
+/// next toast. Sets `sliding` while it still moves.
+fn slide_in(
+    ctx: &egui::Context,
+    area: &egui::Response,
+    since: Instant,
+    now: Instant,
+    bottom: &mut f32,
+    sliding: &mut bool,
+) {
+    *bottom += area.rect.height() + 8.0;
+    let t = (now.saturating_duration_since(since).as_secs_f32() / TOAST_SLIDE).clamp(0.0, 1.0);
+    let offset = (1.0 - t) * (1.0 - t) * (area.rect.width() + 16.0);
+    *sliding |= t < 1.0;
+    ctx.set_transform_layer(
+        area.layer_id,
+        egui::emath::TSTransform::from_translation(egui::vec2(offset, 0.0)),
+    );
+    ctx.move_to_top(area.layer_id);
+}
+
+/// What a toast's buttons did this frame.
+#[derive(Default)]
+struct ToastClicks {
+    /// The × was clicked.
+    closed: bool,
+    /// The action button (e.g. "Update") was clicked.
+    action: bool,
+}
+
 /// One toast: a card with a coloured stripe on the left, an icon, the
-/// text and a close button. Returns `true` when closed.
+/// text, an optional accent `button` and a close button. A `busy` toast
+/// (e.g. downloading) shows a spinner instead of the close button.
 fn toast(
     ui: &mut egui::Ui,
     theme: &Theme,
     stripe: egui::Color32,
     symbol: &str,
     text: &str,
-) -> bool {
-    let mut closed = false;
+    button: Option<&str>,
+    busy: bool,
+) -> ToastClicks {
+    let mut clicks = ToastClicks::default();
     let inner = egui::Frame::new()
         .fill(theme.sidebar_color())
         .stroke(egui::Stroke::new(1.0, theme.border.0))
@@ -351,15 +472,33 @@ fn toast(
                         .color(stripe),
                 );
                 ui.add(egui::Label::new(egui::RichText::new(text).color(theme.text.0)).wrap());
-                let close = ui.add(
-                    egui::Button::new(
-                        egui::RichText::new(egui_phosphor::regular::X)
-                            .font(apply::icon_font(14.0))
-                            .color(theme.text_muted.0),
-                    )
-                    .frame(false),
-                );
-                closed = close.on_hover_text("Dismiss").clicked();
+                if let Some(label) = button {
+                    let action = ui.add(
+                        egui::Button::new(
+                            egui::RichText::new(label)
+                                .strong()
+                                .color(theme.accent_text.0),
+                        )
+                        .fill(theme.accent.0)
+                        .corner_radius(4),
+                    );
+                    clicks.action = action
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked();
+                }
+                if busy {
+                    ui.add(egui::Spinner::new().size(14.0).color(theme.text_muted.0));
+                } else {
+                    let close = ui.add(
+                        egui::Button::new(
+                            egui::RichText::new(egui_phosphor::regular::X)
+                                .font(apply::icon_font(14.0))
+                                .color(theme.text_muted.0),
+                        )
+                        .frame(false),
+                    );
+                    clicks.closed = close.on_hover_text("Dismiss").clicked();
+                }
             });
         });
     // The stripe along the left edge, inside the rounded corners.
@@ -375,7 +514,7 @@ fn toast(
         },
         stripe,
     );
-    closed
+    clicks
 }
 
 /// Opens the settings overlay at `section` (or where it was last), on top
@@ -411,6 +550,7 @@ impl eframe::App for PecchiApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.notices.retain_fresh(Instant::now());
+        self.handle_update(&ctx);
         self.sync_look(&ctx);
         self.window_size = ctx
             .input(|i| i.viewport().inner_rect)

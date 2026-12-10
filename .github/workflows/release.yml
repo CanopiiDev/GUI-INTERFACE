@@ -1,0 +1,78 @@
+# Builds Pecchi for Windows on every pull request (as a check) and on every
+# push to main, where it also publishes a GitHub Release. Pecchi itself looks
+# for these releases and offers a one-click update (see src/update.rs).
+name: Build and release
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# Creating a release needs write access to the repository's contents.
+permissions:
+  contents: write
+
+# One run per branch at a time; a newer pull request push cancels the old run,
+# but releases on main always finish.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      # major.minor from Cargo.toml, plus this workflow's run number, so every
+      # build gets a higher version without anyone editing a file.
+      - name: Pick the version
+        run: |
+          base=$(sed -n 's/^version = "\([0-9]*\.[0-9]*\)\.[0-9]*"/\1/p' Cargo.toml | head -n 1)
+          echo "PECCHI_VERSION=${base}.${{ github.run_number }}" >> "$GITHUB_ENV"
+          echo "Version: ${base}.${{ github.run_number }}"
+
+      - name: Test
+        run: cargo test
+
+      - name: Build
+        run: cargo build --release
+
+      - name: Package
+        run: |
+          cp target/release/pecchi.exe pecchi-windows-x64.exe
+          sha256sum pecchi-windows-x64.exe > pecchi-windows-x64.exe.sha256
+          cat pecchi-windows-x64.exe.sha256
+
+      # On pull requests: keep the .exe so it can be tried before merging.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pecchi-windows-x64-${{ env.PECCHI_VERSION }}
+          path: |
+            pecchi-windows-x64.exe
+            pecchi-windows-x64.exe.sha256
+
+      - name: Publish the release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v${PECCHI_VERSION}"
+          # A re-run of the same build finds its release already there.
+          if gh release view "$tag" > /dev/null 2>&1; then
+            echo "Release $tag already exists"
+            exit 0
+          fi
+          gh release create "$tag" \
+            pecchi-windows-x64.exe pecchi-windows-x64.exe.sha256 \
+            --title "Pecchi ${PECCHI_VERSION}" \
+            --generate-notes \
+            --target "$GITHUB_SHA"

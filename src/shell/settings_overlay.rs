@@ -488,7 +488,7 @@ fn about_section(ui: &mut egui::Ui, theme: &Theme) {
                     .color(theme.text.0),
             );
             ui.label(
-                egui::RichText::new(format!("Version {}", env!("CARGO_PKG_VERSION")))
+                egui::RichText::new(format!("Version {}", crate::update::display_version()))
                     .color(theme.text_muted.0),
             );
         });

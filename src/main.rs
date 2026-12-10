@@ -17,6 +17,8 @@ mod profile;
 mod settings;
 mod shell;
 mod theme;
+mod update;
+mod updater;
 mod vault;
 mod workspace;
 
