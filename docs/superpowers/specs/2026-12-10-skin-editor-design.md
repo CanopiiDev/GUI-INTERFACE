@@ -1,5 +1,7 @@
 # Skin editor and desktop shortcut: design
 
+Status: approved by the user on 2026-12-10.
+
 ## Why
 
 Pecchi's user makes Minecraft skins and wants a calm, fast editor built into
@@ -120,6 +122,12 @@ shift) around a neutral mid value, so they can be applied to any colour.
 
 ### Behaviour details (builder check; marked as calls where the user did not decide)
 
+- **Already-shaded skins** (user: option A). Auto-shading is meant for flat
+  colours. An opened, already-shaded skin can be painted on and touched up
+  with the lighter/darker brush; Auto-shade still runs on it, but its height
+  guesses work per exact colour and may be poor. A "Simplify colours" step
+  (cluster near-identical shades into flat colours) is a possible later
+  addition (option B), not part of this work.
 - **Shading is a snapshot** (call). Apply stores `shade.png` for the pixels
   as they are. Later edits keep it: a recoloured area keeps its shading
   (relative map); newly painted shapes stay unshaded until the user presses
