@@ -2,23 +2,34 @@
 //! background, sidebar, the current page and notices every frame.
 
 use crate::app_config::AppConfig;
+use crate::autostart::{self, Autostart, OsAutostart};
 use crate::debounce::Debouncer;
 use crate::notices::{NoticeKind, Notices};
-use crate::pages::first_run::FirstRun;
-use crate::pages::{Dirty, PageId, home};
+use crate::pages::first_run::{FirstRun, FirstRunChoice};
+use crate::pages::{Dirty, Location, PageId, home};
+use crate::shell::header;
+use crate::shell::layers::{Layer, Layers};
+use crate::shell::profile_card::ProfileCard;
+use crate::shell::quick_switcher::{self, QuickSwitcher, Target};
+use crate::shell::rail::{self, RAIL_WIDTH};
+use crate::shell::settings_overlay::{SettingsOverlay, SettingsSection, WindowPrefs};
 use crate::shell::sidebar::{self, SIDEBAR_WIDTH};
-use crate::shell::widgets;
-use crate::theme::Theme;
+use crate::shell::title_bar::{self, TITLE_BAR_HEIGHT};
+use crate::shell::user_panel::{self, USER_PANEL_HEIGHT};
 use crate::theme::apply;
 use crate::theme::background::{Background, load_image};
+use crate::theme::{self, Theme};
 use crate::vault::{FileKey, file_key};
 use crate::workspace::Workspace;
-use eframe::egui;
+use eframe::egui::{self, Key, KeyboardShortcut, Modifiers};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// How long after the last change settings, theme and profile are saved.
 const AUTOSAVE_DELAY: Duration = Duration::from_millis(500);
+
+/// How long a new toast takes to slide in, in seconds.
+const TOAST_SLIDE: f32 = 0.2;
 
 /// Avatars are shown at most ~96 px; 256 keeps them sharp on HiDPI screens.
 const AVATAR_MAX_SIDE: u32 = 256;
@@ -45,6 +56,27 @@ pub struct PecchiApp {
     autosave: Debouncer,
     /// Window size seen last frame, saved to the app config on exit.
     window_size: Option<[f32; 2]>,
+    /// The window-frame setting last sent to the OS, so a change in
+    /// Settings takes effect live.
+    decorations_applied: Option<bool>,
+    /// Minimise on the first frame (started at login with "Start
+    /// minimised" on). egui 0.38 has no builder option for this.
+    pending_minimize: bool,
+    /// The mini profile card above the user panel.
+    profile_card: ProfileCard,
+    /// What is open on top of the main window, in stacking order.
+    layers: Layers,
+    /// The Ctrl+K quick switcher's state.
+    switcher: QuickSwitcher,
+    /// The settings overlay's state.
+    settings: SettingsOverlay,
+    /// The OS start-up list ("Start Pecchi when my computer starts").
+    autostart: OsAutostart,
+    /// The running exe, registered in the start-up list.
+    exe: Option<PathBuf>,
+    /// Where the user panel's avatar button was drawn last frame (the
+    /// profile card opens above it).
+    user_area: egui::Rect,
 }
 
 impl PecchiApp {
@@ -76,11 +108,41 @@ impl PecchiApp {
                     }
                 });
         apply::apply(&cc.egui_ctx, &Theme::dark());
+        let args: Vec<String> = std::env::args().collect();
+        let pending_minimize = AppConfig::launched_at_login(&args) && config.start_minimized;
+        let decorations_applied = Some(config.system_title_bar);
+        // If Pecchi starts with the computer but the exe moved (e.g. a new
+        // download in another folder), point the start-up entry here.
+        let mut config = config;
+        let exe = autostart::current_exe();
+        let mut os_autostart = match &exe {
+            Some(path) => OsAutostart::new(path),
+            None => OsAutostart::unavailable("Pecchi couldn't find its own program file"),
+        };
+        if let Some(path) = &exe
+            && let Ok(true) =
+                autostart::sync_on_start(&mut os_autostart, config.autostart_path.as_deref(), path)
+        {
+            config.autostart_path = Some(path.clone());
+            if let Some(dir) = &config_dir
+                && let Err(e) = config.save_to(dir)
+            {
+                notices.push(NoticeKind::Error, format!("Couldn't save app config: {e}"));
+            }
+        }
+        // A returning user (their vault went missing) keeps the start-up
+        // choice the computer has now; someone new gets the switch on.
+        let first_run = FirstRun::new(
+            config
+                .last_vault
+                .as_ref()
+                .map(|_| os_autostart.is_enabled().unwrap_or(false)),
+        );
         Self {
             config_dir,
             config,
             workspace,
-            first_run: FirstRun::default(),
+            first_run,
             notices,
             background: Background::default(),
             avatar: None,
@@ -88,7 +150,16 @@ impl PecchiApp {
             applied: None,
             font_key: None,
             autosave: Debouncer::new(AUTOSAVE_DELAY),
+            decorations_applied,
+            pending_minimize,
             window_size: None,
+            profile_card: ProfileCard::default(),
+            layers: Layers::default(),
+            switcher: QuickSwitcher::default(),
+            settings: SettingsOverlay::default(),
+            autostart: os_autostart,
+            exe,
+            user_area: egui::Rect::NOTHING,
         }
     }
 
@@ -146,8 +217,26 @@ impl PecchiApp {
         });
     }
 
-    /// Opens the vault chosen on the first-run screen and remembers it.
-    fn finish_first_run(&mut self, folder: PathBuf, name: String) {
+    /// Opens the vault chosen on the first-run screen, remembers it and,
+    /// if asked, adds Pecchi to the computer's start-up list.
+    fn finish_first_run(&mut self, choice: FirstRunChoice) {
+        let FirstRunChoice {
+            folder,
+            name,
+            start_with_pc,
+        } = choice;
+        if start_with_pc {
+            let result = match &self.exe {
+                Some(exe) => autostart::set(&mut self.autostart, &mut self.config, true, exe),
+                None => Err("Pecchi couldn't find its own program file".to_string()),
+            };
+            if let Err(e) = result {
+                self.notices.push(
+                    NoticeKind::Error,
+                    format!("Couldn't make Pecchi start with your computer: {e}"),
+                );
+            }
+        }
         match Workspace::open(&folder, &mut self.notices) {
             Ok(mut ws) => {
                 if !name.is_empty() {
@@ -178,51 +267,144 @@ impl PecchiApp {
         }
     }
 
-    /// Draws the notices in the bottom-right corner, newest at the bottom.
+    /// Draws the notices as toasts in the bottom-right corner, newest at
+    /// the bottom. A new toast slides in from the right.
     fn show_notices(&mut self, ctx: &egui::Context) {
         if self.notices.is_empty() {
             return;
         }
         let theme = self.theme();
+        let now = Instant::now();
         let mut dismissed = None;
-        egui::Area::new(egui::Id::unique("notices"))
-            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -16.0))
-            .order(egui::Order::Foreground)
-            .show(ctx, |ui| {
-                ui.set_max_width(380.0);
-                for (i, notice) in self.notices.iter().enumerate() {
-                    let color = match notice.kind {
-                        NoticeKind::Error => ui.visuals().error_fg_color,
-                        NoticeKind::Info => theme.text.0,
-                    };
-                    widgets::card_frame(&theme)
-                        .fill(widgets::tint(theme.panel.0, 0.96))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(&notice.text).color(color),
-                                    )
-                                    .wrap(),
-                                );
-                                let close = ui.button(
-                                    egui::RichText::new(egui_phosphor::regular::X)
-                                        .font(apply::icon_font(14.0)),
-                                );
-                                if close.on_hover_text("Dismiss").clicked() {
-                                    dismissed = Some(i);
-                                }
-                            });
-                        });
-                }
-            });
+        let mut bottom = 16.0;
+        let mut sliding = false;
+        let notices: Vec<_> = self.notices.iter().cloned().enumerate().collect();
+        // Newest first, from the bottom up.
+        for (i, notice) in notices.into_iter().rev() {
+            let (stripe, symbol) = match notice.kind {
+                NoticeKind::Error => (theme.danger_color(), egui_phosphor::regular::WARNING_CIRCLE),
+                NoticeKind::Info => (theme.accent.0, egui_phosphor::regular::INFO),
+            };
+            let area = egui::Area::new(egui::Id::unique(("notice", i)))
+                .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -bottom))
+                .order(egui::Order::Foreground)
+                .show(ctx, |ui| {
+                    if toast(ui, &theme, stripe, symbol, &notice.text) {
+                        dismissed = Some(i);
+                    }
+                });
+            bottom += area.response.rect.height() + 8.0;
+            // Slide in over 0.2 s (ease-out), then stay put.
+            let t = (now.saturating_duration_since(notice.created).as_secs_f32() / TOAST_SLIDE)
+                .clamp(0.0, 1.0);
+            let offset = (1.0 - t) * (1.0 - t) * (area.response.rect.width() + 16.0);
+            sliding |= t < 1.0;
+            ctx.set_transform_layer(
+                area.response.layer_id,
+                egui::emath::TSTransform::from_translation(egui::vec2(offset, 0.0)),
+            );
+            ctx.move_to_top(area.response.layer_id);
+        }
         if let Some(i) = dismissed {
             self.notices.dismiss(i);
         }
-        if let Some(wait) = self.notices.next_expiry(Instant::now()) {
+        if sliding {
+            ctx.request_repaint();
+        } else if let Some(wait) = self.notices.next_expiry(now) {
             ctx.request_repaint_after(wait);
         }
     }
+}
+
+/// One toast: a card with a coloured stripe on the left, an icon, the
+/// text and a close button. Returns `true` when closed.
+fn toast(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    stripe: egui::Color32,
+    symbol: &str,
+    text: &str,
+) -> bool {
+    let mut closed = false;
+    let inner = egui::Frame::new()
+        .fill(theme.sidebar_color())
+        .stroke(egui::Stroke::new(1.0, theme.border.0))
+        .corner_radius(8)
+        .inner_margin(egui::Margin {
+            left: 18,
+            right: 10,
+            top: 12,
+            bottom: 12,
+        })
+        .shadow(egui::Shadow {
+            offset: [0, 6],
+            blur: 18,
+            spread: 0,
+            color: egui::Color32::from_black_alpha(90),
+        })
+        .show(ui, |ui| {
+            ui.set_max_width(340.0);
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(symbol)
+                        .font(apply::icon_font(18.0))
+                        .color(stripe),
+                );
+                ui.add(egui::Label::new(egui::RichText::new(text).color(theme.text.0)).wrap());
+                let close = ui.add(
+                    egui::Button::new(
+                        egui::RichText::new(egui_phosphor::regular::X)
+                            .font(apply::icon_font(14.0))
+                            .color(theme.text_muted.0),
+                    )
+                    .frame(false),
+                );
+                closed = close.on_hover_text("Dismiss").clicked();
+            });
+        });
+    // The stripe along the left edge, inside the rounded corners.
+    let rect = inner.response.rect;
+    let bar = egui::Rect::from_min_size(rect.min, egui::vec2(4.0, rect.height()));
+    ui.painter().rect_filled(
+        bar,
+        egui::CornerRadius {
+            nw: 8,
+            sw: 8,
+            ne: 0,
+            se: 0,
+        },
+        stripe,
+    );
+    closed
+}
+
+/// Opens the settings overlay at `section` (or where it was last), on top
+/// of everything, and closes the profile card and the quick switcher, so
+/// the next Esc closes the window the user can see.
+fn open_settings(
+    layers: &mut Layers,
+    settings: &mut SettingsOverlay,
+    section: Option<SettingsSection>,
+    ctx: &egui::Context,
+) {
+    if layers.is_open(Layer::Settings) {
+        if let Some(section) = section {
+            settings.section = section;
+        }
+    } else {
+        settings.open_at(section, ctx.input(|i| i.time));
+        layers.open(Layer::Settings);
+    }
+    layers.close(Layer::ProfileCard);
+    layers.close(Layer::Switcher);
+}
+
+/// Takes the Esc press for the layer on top, if a layer is open. An open
+/// egui popup (such as a colour picker) gets Esc first and closes itself.
+fn take_escape(ctx: &egui::Context, any_layer: bool) -> bool {
+    any_layer
+        && !egui::Popup::is_any_open(ctx)
+        && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
 }
 
 impl eframe::App for PecchiApp {
@@ -242,48 +424,147 @@ impl eframe::App for PecchiApp {
             theme.background.0,
         );
 
+        // Window frame: apply a changed setting live; minimise once if asked.
+        if self.decorations_applied != Some(self.config.system_title_bar) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(
+                self.config.system_title_bar,
+            ));
+            self.decorations_applied = Some(self.config.system_title_bar);
+        }
+        if std::mem::take(&mut self.pending_minimize) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+        }
+
+        // 2. Pecchi's own title bar (unless the system frame is used).
+        let custom_frame = !self.config.system_title_bar;
+        if custom_frame {
+            let location = match &self.workspace {
+                Some(_) if self.layers.is_open(Layer::Settings) => "Settings".to_string(),
+                Some(ws) => ws
+                    .pages
+                    .iter()
+                    .find(|p| p.id() == ws.current.page)
+                    .map_or_else(String::new, |p| p.title().to_string()),
+                None => "Welcome".to_string(),
+            };
+            egui::Panel::top("title_bar")
+                .exact_size(TITLE_BAR_HEIGHT)
+                .resizable(false)
+                .frame(egui::Frame::new().fill(theme.rail_color()))
+                .show(ui, |ui| title_bar::show(ui, &theme, &location));
+        }
+
         let Some(ws) = &mut self.workspace else {
             // No vault yet: the first-run screen.
             let chosen = egui::CentralPanel::default()
-                .frame(egui::Frame::NONE.inner_margin(24.0))
+                .frame(egui::Frame::NONE)
                 .show(ui, |ui| self.first_run.ui(ui, &theme))
                 .inner;
-            if let Some((folder, name)) = chosen {
-                self.finish_first_run(folder, name);
+            if let Some(choice) = chosen {
+                self.finish_first_run(choice);
             }
             self.show_notices(&ctx);
+            if custom_frame {
+                title_bar::resize_edges(&ctx);
+            }
             return;
         };
 
-        // 2. Sidebar, slightly more opaque than cards so text stays readable.
-        let mut navigate = None;
+        // Keys that work everywhere, even while typing in a text field.
+        // Esc closes only the layer on top (the switcher before Settings).
+        let (switcher_key, settings_key) = ctx.input_mut(|i| {
+            (
+                i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::K)),
+                i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::Comma)),
+            )
+        });
+        let escape = take_escape(&ctx, self.layers.top().is_some());
+        if switcher_key {
+            if self.layers.top() == Some(Layer::Switcher) {
+                self.layers.close(Layer::Switcher);
+            } else {
+                self.switcher.reset();
+                self.layers.open(Layer::Switcher);
+            }
+        }
+        if settings_key {
+            open_settings(&mut self.layers, &mut self.settings, None, &ctx);
+        }
+        if escape {
+            self.layers.close_topmost();
+        }
+
+        // 3. The icon rail, then the current page's sidebar column.
+        let mut navigate: Option<Location> = None;
+        let mut go_page: Option<PageId> = None;
         let mut changed = Dirty::default();
         let mut actions = Vec::new();
-        let sidebar_frame = egui::Frame::new()
-            .fill(widgets::tint(
-                ws.theme.panel.0,
-                (ws.theme.panel_opacity + 0.08).min(1.0),
-            ))
-            .stroke(egui::Stroke::new(1.0, ws.theme.border.0))
-            .inner_margin(12.0);
-        {
-            let (pages, current, mut cx) = ws.parts(
-                &mut self.notices,
-                &mut navigate,
-                &mut changed,
-                &mut actions,
-                self.avatar.as_ref(),
-            );
+        let current = ws.current;
+        egui::Panel::left("rail")
+            .exact_size(RAIL_WIDTH)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(egui::Frame::new().fill(ws.theme.rail_color()))
+            .show(ui, |ui| {
+                go_page = rail::show(ui, &ws.theme, &ws.pages, current.page);
+            });
+        let mut panel_event = user_panel::UserPanelEvent::default();
+        if let Some(page) = ws.pages.iter().find(|p| p.id() == current.page) {
+            let sidebar_fill =
+                apply::with_opacity(ws.theme.sidebar_color(), ws.theme.panel_opacity);
             egui::Panel::left("sidebar")
                 .exact_size(SIDEBAR_WIDTH)
                 .resizable(false)
-                .frame(sidebar_frame)
-                .show(ui, |ui| sidebar::show(ui, pages, current, &mut cx));
+                .show_separator_line(false)
+                .frame(egui::Frame::new().fill(sidebar_fill))
+                .show(ui, |ui| {
+                    // The user panel is pinned to the bottom, a shade darker.
+                    egui::Panel::bottom("user_panel")
+                        .exact_size(USER_PANEL_HEIGHT)
+                        .resizable(false)
+                        .show_separator_line(false)
+                        .frame(egui::Frame::new().fill(theme::mix(
+                            ws.theme.sidebar_color(),
+                            ws.theme.rail_color(),
+                            0.6,
+                        )))
+                        .show(ui, |ui| {
+                            panel_event = user_panel::show(
+                                ui,
+                                &ws.theme,
+                                &ws.profile,
+                                self.avatar.as_ref(),
+                                ws.settings.mode,
+                                &mut self.user_area,
+                            );
+                        });
+                    if let Some(view) = sidebar::show(ui, &ws.theme, page.as_ref(), current.view) {
+                        navigate = Some(Location {
+                            page: current.page,
+                            view,
+                        });
+                    }
+                });
+        }
+        if panel_event.open_card {
+            if self.layers.is_open(Layer::ProfileCard) {
+                self.layers.close(Layer::ProfileCard);
+            } else {
+                self.layers.open(Layer::ProfileCard);
+            }
+        }
+        if panel_event.toggle_mode {
+            ws.settings.mode = ws.settings.mode.toggled();
+            changed.settings = true;
+        }
+        if panel_event.open_settings {
+            open_settings(&mut self.layers, &mut self.settings, None, &ctx);
         }
 
-        // 3. The current page. The panel itself is transparent so the
-        //    background shows around the cards.
-        let margin = ws.theme.spacing * 3.0;
+        // 4. The current view: header on top, then the content, scrolling.
+        let main_fill = apply::with_opacity(ws.theme.main_color(), ws.theme.panel_opacity);
+        let mut search_clicked = false;
+        let mut config_changed = false;
         {
             let (pages, current, mut cx) = ws.parts(
                 &mut self.notices,
@@ -293,31 +574,108 @@ impl eframe::App for PecchiApp {
                 self.avatar.as_ref(),
             );
             egui::CentralPanel::default()
-                .frame(egui::Frame::NONE.inner_margin(margin))
+                .frame(egui::Frame::new().fill(main_fill))
                 .show(ui, |ui| {
-                    egui::ScrollArea::vertical()
-                        .auto_shrink(false)
+                    if let Some(page) = pages.iter().find(|p| p.id() == current.page)
+                        && let Some(view) = page.views().get(current.view)
+                    {
+                        search_clicked =
+                            header::show(ui, cx.theme, view.icon, view.title, view.topic);
+                    }
+                    // Keep the scroll bar out of the window's resize band.
+                    let right = title_bar::scroll_margin(custom_frame);
+                    egui::Frame::new()
+                        .inner_margin(egui::Margin {
+                            right: right as i8,
+                            ..Default::default()
+                        })
                         .show(ui, |ui| {
-                            if current == PageId::Home {
-                                // Home first draws its welcome bar, then every
-                                // other page's dashboard card.
-                                let (home_page, others) =
-                                    pages.split_first_mut().expect("Home page");
-                                home_page.ui(ui, &mut cx);
-                                ui.add_space(cx.theme.spacing * 2.0);
-                                home::cards(ui, &mut cx, others);
-                            } else if let Some(page) = pages.iter_mut().find(|p| p.id() == current)
-                            {
-                                page.ui(ui, &mut cx);
-                            }
+                            egui::ScrollArea::vertical()
+                                .auto_shrink(false)
+                                .show(ui, |ui| {
+                                    egui::Frame::new().inner_margin(24.0).show(ui, |ui| {
+                                        if current == Location::page(PageId::Home) {
+                                            // The Overview shows every other page too.
+                                            home::overview(ui, &mut cx, &pages[1..]);
+                                        } else if let Some(page) =
+                                            pages.iter_mut().find(|p| p.id() == current.page)
+                                        {
+                                            page.ui(ui, &mut cx, current.view);
+                                        }
+                                    });
+                                });
                         });
                 });
         }
 
-        // 4. React to what happened this frame.
+        // 5. Things on top: the profile card, then the quick switcher.
+        if search_clicked {
+            self.switcher.reset();
+            self.layers.open(Layer::Switcher);
+        }
+        if self.layers.is_open(Layer::Settings) {
+            let (_, _, mut cx) = ws.parts(
+                &mut self.notices,
+                &mut navigate,
+                &mut changed,
+                &mut actions,
+                self.avatar.as_ref(),
+            );
+            let mut window = WindowPrefs {
+                config: &mut self.config,
+                autostart: &mut self.autostart,
+                exe: self.exe.as_deref(),
+                changed: &mut config_changed,
+            };
+            if !self.settings.show(&ctx, &mut cx, &mut window) {
+                self.layers.close(Layer::Settings);
+            }
+        }
+        self.profile_card.open = self.layers.is_open(Layer::ProfileCard);
+        let edit_profile = self.profile_card.show(
+            &ctx,
+            &ws.theme,
+            &ws.profile,
+            self.avatar.as_ref(),
+            self.user_area,
+        );
+        if !self.profile_card.open {
+            self.layers.close(Layer::ProfileCard);
+        }
+        if edit_profile {
+            open_settings(
+                &mut self.layers,
+                &mut self.settings,
+                Some(SettingsSection::Profile),
+                &ctx,
+            );
+        }
+        if self.layers.is_open(Layer::Switcher) {
+            let entries = quick_switcher::entries(&ws.pages);
+            let chosen = self.switcher.show(&ctx, &ws.theme, &entries);
+            if chosen.is_some() || self.switcher.dismissed {
+                self.layers.close(Layer::Switcher);
+            }
+            match chosen {
+                Some(Target::Go(to)) => navigate = Some(to),
+                Some(Target::OpenSettings(section)) => {
+                    open_settings(&mut self.layers, &mut self.settings, Some(section), &ctx);
+                }
+                Some(Target::ToggleMode) => {
+                    ws.settings.mode = ws.settings.mode.toggled();
+                    changed.settings = true;
+                }
+                None => {}
+            }
+        }
+
+        // 6. React to what happened this frame.
         let now = Instant::now();
-        if let Some(id) = navigate {
-            ws.current = id;
+        if let Some(page) = go_page {
+            ws.go_page(page);
+        }
+        if let Some(to) = navigate {
+            ws.go(to);
         }
         if ws.end_frame(changed, actions, &mut self.notices) {
             self.autosave.mark_dirty(now);
@@ -329,7 +687,15 @@ impl eframe::App for PecchiApp {
             ctx.request_repaint_after(wait);
         }
 
+        if config_changed {
+            self.save_app_config();
+        }
+
         self.show_notices(&ctx);
+        // Last, so the resize cursor wins over whatever is under the edge.
+        if custom_frame {
+            title_bar::resize_edges(&ctx);
+        }
     }
 
     /// Saves anything not yet saved before the window closes.
@@ -339,5 +705,57 @@ impl eframe::App for PecchiApp {
             ws.save_dirty(&mut self.notices);
         }
         self.save_app_config();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Runs `f` inside one egui pass in which Esc was pressed.
+    fn with_escape_pressed(f: impl FnOnce(&egui::Context)) {
+        let ctx = egui::Context::default();
+        let mut input = egui::RawInput::default();
+        input.events.push(egui::Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        });
+        ctx.begin_pass(input);
+        f(&ctx);
+        // Nothing is drawn here, so the font texture egui made is dropped.
+        ctx.end_pass().textures_delta.clear();
+    }
+
+    #[test]
+    fn escape_is_left_to_an_open_popup() {
+        with_escape_pressed(|ctx| {
+            egui::Popup::open_id(ctx, egui::Id::unique("colour picker"));
+            assert!(!take_escape(ctx, true));
+            // The popup still sees the key and closes itself.
+            assert!(ctx.input(|i| i.key_pressed(Key::Escape)));
+        });
+    }
+
+    #[test]
+    fn escape_closes_a_layer_when_no_popup_is_open() {
+        with_escape_pressed(|ctx| {
+            assert!(take_escape(ctx, true));
+            assert!(!ctx.input(|i| i.key_pressed(Key::Escape)));
+        });
+        with_escape_pressed(|ctx| assert!(!take_escape(ctx, false)));
+    }
+
+    #[test]
+    fn opening_settings_from_the_switcher_closes_it() {
+        let ctx = egui::Context::default();
+        let mut layers = Layers::default();
+        let mut settings = SettingsOverlay::default();
+        layers.open(Layer::Switcher);
+        open_settings(&mut layers, &mut settings, None, &ctx);
+        assert_eq!(layers.top(), Some(Layer::Settings));
+        assert!(!layers.is_open(Layer::Switcher));
     }
 }

@@ -8,6 +8,7 @@
 
 mod app;
 mod app_config;
+mod autostart;
 mod debounce;
 mod notices;
 mod os;
@@ -20,17 +21,23 @@ mod vault;
 mod workspace;
 
 fn main() -> eframe::Result {
-    // Re-open at the size the window had last time, if known.
-    let size = app_config::AppConfig::config_dir()
+    let config = app_config::AppConfig::config_dir()
         .map(|dir| app_config::AppConfig::load_from(&dir).into_value())
-        .and_then(|c| c.window_size)
+        .unwrap_or_default();
+    // Re-open at the size the window had last time, if known.
+    let size = config
+        .window_size
         .filter(|[w, h]| *w >= 800.0 && *h >= 520.0)
         .unwrap_or([1280.0, 800.0]);
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("Pecchi")
             .with_inner_size(size)
-            .with_min_inner_size([800.0, 520.0]),
+            .with_min_inner_size([800.0, 520.0])
+            // Pecchi draws its own title bar unless the user chose the
+            // system one (Settings → Window).
+            .with_decorations(config.system_title_bar)
+            .with_icon(std::sync::Arc::new(shell::logo::icon_data(64))),
         // OpenGL renderer: lower startup time and idle RAM than wgpu on Windows.
         renderer: eframe::Renderer::Glow,
         ..Default::default()

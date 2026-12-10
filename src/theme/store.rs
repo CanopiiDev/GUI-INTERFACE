@@ -59,10 +59,21 @@ impl ThemeStore {
     }
 
     /// Writes the built-in `dark` and `light` themes if their `theme.json` is
-    /// missing. Existing files are never overwritten, so user edits survive.
+    /// missing, or still holds the first version's defaults untouched (so
+    /// existing vaults get the new look). A built-in the user changed in any
+    /// way is never overwritten.
     pub fn ensure_builtins(&self) -> io::Result<()> {
-        for (id, theme) in [("dark", Theme::dark()), ("light", Theme::light())] {
-            if !self.folder(id).join(THEME_FILE).exists() {
+        let builtins = [
+            ("dark", Theme::dark(), Theme::v1_dark()),
+            ("light", Theme::light(), Theme::v1_light()),
+        ];
+        for (id, theme, v1) in builtins {
+            let outdated = match self.load(id) {
+                LoadOutcome::Missing(_) => true,
+                LoadOutcome::Loaded(stored) => stored == v1,
+                LoadOutcome::Broken { .. } => false, // leave broken files alone
+            };
+            if outdated {
                 self.save(id, &theme)?;
             }
         }
@@ -374,5 +385,27 @@ mod tests {
         s.import_file("mine", &png, "background", Some("../keep.txt"))
             .unwrap();
         assert!(dir.path().join("keep.txt").exists());
+    }
+
+    #[test]
+    fn ensure_builtins_upgrades_untouched_v1_defaults() {
+        let (_d, s) = store();
+        s.save("dark", &Theme::v1_dark()).unwrap();
+        s.save("light", &Theme::v1_light()).unwrap();
+        s.ensure_builtins().unwrap();
+        assert_eq!(s.load("dark").into_value(), Theme::dark());
+        assert_eq!(s.load("light").into_value(), Theme::light());
+    }
+
+    #[test]
+    fn ensure_builtins_keeps_edited_builtins() {
+        let (_d, s) = store();
+        let edited = Theme {
+            accent: crate::theme::HexColor::parse("#00ff00").unwrap(),
+            ..Theme::v1_dark()
+        };
+        s.save("dark", &edited).unwrap();
+        s.ensure_builtins().unwrap();
+        assert_eq!(s.load("dark").into_value(), edited);
     }
 }
