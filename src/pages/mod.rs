@@ -147,6 +147,11 @@ pub trait Page {
     }
     /// Saves unsaved work now (before Pecchi closes or restarts).
     fn save_now(&mut self, _notices: &mut Notices) {}
+    /// Whether the sidebar column (page name and views) is shown. Without
+    /// it the header shows the views as tabs, so the page gets the room.
+    fn sidebar(&self) -> bool {
+        true
+    }
 }
 
 /// Drive's sub-views.
@@ -322,6 +327,18 @@ mod tests {
             for view in page.views() {
                 assert!(!view.title.is_empty() && !view.topic.is_empty());
             }
+        }
+    }
+
+    #[test]
+    fn only_the_skin_editor_hides_the_sidebar() {
+        for page in default_pages() {
+            assert_eq!(
+                page.sidebar(),
+                page.id() != PageId::Skins,
+                "{}",
+                page.title()
+            );
         }
     }
 }

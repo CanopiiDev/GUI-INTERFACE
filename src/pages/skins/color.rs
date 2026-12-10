@@ -258,20 +258,8 @@ fn pct(v: f32) -> i32 {
     (v * 100.0).round() as i32
 }
 
-/// "#rrggbb" for `rgb`.
-pub fn hex([r, g, b]: [u8; 3]) -> String {
-    format!("#{r:02X}{g:02X}{b:02X}")
-}
-
-/// Reads "#rrggbb" or "rrggbb".
-pub fn parse_hex(text: &str) -> Option<[u8; 3]> {
-    let t = text.trim().trim_start_matches('#');
-    if t.len() != 6 || !t.chars().all(|c| c.is_ascii_hexdigit()) {
-        return None;
-    }
-    let byte = |i: usize| u8::from_str_radix(&t[i..i + 2], 16).ok();
-    Some([byte(0)?, byte(2)?, byte(4)?])
-}
+// The hex helpers live with the palettes, which store colours as hex.
+pub use crate::skin::palettes::{hex, parse_hex};
 
 /// RGB → hue (0..360), saturation and value (0..1).
 pub fn rgb_to_hsv([r, g, b]: [u8; 3]) -> [f32; 3] {

@@ -5,6 +5,8 @@
 pub mod doc;
 pub mod history;
 pub mod layout;
+pub mod palettes;
+pub mod select;
 pub mod session;
 pub mod shade;
 pub mod store;

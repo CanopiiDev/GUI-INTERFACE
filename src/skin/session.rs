@@ -116,7 +116,7 @@ impl Session {
     /// Undoes the last step.
     pub fn undo(&mut self, now: Instant) -> bool {
         self.end_stroke();
-        let done = self.history.undo(&mut self.doc);
+        let done = self.keep_name(|h, d| h.undo(d));
         if done {
             self.last_edit = Some(now);
         }
@@ -126,7 +126,7 @@ impl Session {
     /// Redoes the last undone step.
     pub fn redo(&mut self, now: Instant) -> bool {
         self.end_stroke();
-        let done = self.history.redo(&mut self.doc);
+        let done = self.keep_name(|h, d| h.redo(d));
         if done {
             self.last_edit = Some(now);
         }
@@ -146,6 +146,26 @@ impl Session {
         store::save(&self.dir, &self.doc)?;
         self.last_edit = None;
         Ok(())
+    }
+
+    /// Undo or redo without changing the skin's name: the name follows the
+    /// folder (Rename / Save as…), which undo doesn't move back.
+    fn keep_name(&mut self, step: impl FnOnce(&mut History, &mut SkinDoc) -> bool) -> bool {
+        let name = std::mem::take(&mut self.doc.name);
+        let done = step(&mut self.history, &mut self.doc);
+        self.doc.name = name;
+        done
+    }
+
+    /// Autosave: like [`Session::save`], but when saving fails (a removed
+    /// USB stick, a locked file) it waits [`AUTOSAVE_DELAY`] before trying
+    /// again, instead of retrying every frame.
+    pub fn autosave(&mut self, now: Instant) -> io::Result<()> {
+        let result = self.save();
+        if result.is_err() {
+            self.last_edit = Some(now);
+        }
+        result
     }
 
     /// Saves a copy called `name` in `skins` and goes on editing the copy.
@@ -366,6 +386,33 @@ mod tests {
         s.rename(dir.path(), "Knight").unwrap();
         assert_eq!(s.dir, dir.path().join("Knight"));
         assert!(s.rename(dir.path(), "..").is_err());
+    }
+
+    #[test]
+    fn undo_after_rename_keeps_the_new_name() {
+        let (dir, mut s) = session();
+        let now = Instant::now();
+        s.edit(now, |d| paint(d, 1, [5, 5, 5, 255]));
+        s.rename(dir.path(), "Knight").unwrap();
+        assert!(s.undo(now));
+        assert_eq!(s.doc.name, "Knight");
+        assert!(s.redo(now));
+        assert_eq!(s.doc.name, "Knight");
+        s.save().unwrap();
+        assert_eq!(Session::open(&s.dir).unwrap().doc.name, "Knight");
+    }
+
+    #[test]
+    fn failed_autosave_waits_before_trying_again() {
+        let (_dir, mut s) = session();
+        let t0 = Instant::now();
+        s.edit(t0, |d| paint(d, 1, [5, 5, 5, 255]));
+        // A file where the folder should be: every save fails.
+        std::fs::remove_dir_all(&s.dir).unwrap();
+        std::fs::write(&s.dir, b"in the way").unwrap();
+        let t1 = t0 + AUTOSAVE_DELAY * 2;
+        assert!(s.autosave(t1).is_err());
+        assert_eq!(s.autosave_in(t1), Some(AUTOSAVE_DELAY));
     }
 
     #[test]

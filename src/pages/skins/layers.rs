@@ -8,7 +8,7 @@ use std::time::Instant;
 use eframe::egui::{self, RichText, vec2};
 use egui_phosphor::regular as icon;
 
-use super::editor::sym;
+use super::editor::{lock_button, sym};
 use crate::skin::doc::{self, PaintLayer};
 use crate::skin::session::Session;
 use crate::theme::Theme;
@@ -109,7 +109,7 @@ impl LayersPanel {
     fn row(&mut self, ui: &mut egui::Ui, theme: &Theme, s: &mut Session, i: usize, now: Instant) {
         let selected = s.doc.active == i;
         let layer = &s.doc.layers[i];
-        let (visible, shaded) = (layer.visible, layer.shaded);
+        let (visible, shaded, locked) = (layer.visible, layer.shaded, layer.locked);
         let fill = if selected {
             theme.accent.0.gamma_multiply(0.25)
         } else {
@@ -129,6 +129,16 @@ impl LayersPanel {
                         .clicked()
                     {
                         s.edit(now, |d| d.layers[i].visible = !visible);
+                    }
+                    if lock_button(ui, theme, locked)
+                        .on_hover_text(if locked {
+                            "Unlock"
+                        } else {
+                            "Lock: no tool paints on it"
+                        })
+                        .clicked()
+                    {
+                        s.edit(now, |d| d.layers[i].locked = !locked);
                     }
                     if let Some((at, name)) = &mut self.renaming
                         && *at == i

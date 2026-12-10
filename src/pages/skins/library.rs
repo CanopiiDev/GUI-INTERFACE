@@ -66,6 +66,8 @@ impl Library {
         editor: &mut Editor,
         shelf: Shelf,
     ) {
+        // Unsaved edits go to disk first, so the cards show them.
+        editor.save_now(cx.notices);
         let skins = store::skins_dir(cx.vault);
         let templates_dir = store::templates_dir(cx.vault);
         let dir = match shelf {
@@ -250,6 +252,7 @@ impl Library {
                     rect,
                     &Camera::default(),
                     &Visibility::default(),
+                    view3d::Lighting::default(),
                 )));
             }
             None => {
@@ -267,7 +270,12 @@ impl Library {
     /// Does what a card asked for.
     fn run(&mut self, action: Action, cx: &mut AppContext, editor: &mut Editor, skins: &Path) {
         let opened = match action {
-            Action::Open(dir) => Session::open(&dir),
+            Action::Open(dir) => {
+                if editor.open_folder(&dir, cx.notices) {
+                    go_to_editor(cx);
+                }
+                return;
+            }
             Action::Import(png) => Session::import(skins, &png),
             Action::FromTemplate(dir) => Session::from_template(skins, &dir),
         };

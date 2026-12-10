@@ -8,6 +8,7 @@ mod color;
 mod editor;
 mod layers;
 mod library;
+mod palette_panel;
 mod shade_panel;
 
 use eframe::egui;
@@ -48,6 +49,11 @@ impl Page for SkinsPage {
     }
     fn full_bleed(&self, view: usize) -> bool {
         view == EDITOR_VIEW
+    }
+    /// The editor needs the room: Library, Editor and Templates become tabs
+    /// in the header instead.
+    fn sidebar(&self) -> bool {
+        false
     }
     fn save_now(&mut self, notices: &mut Notices) {
         self.editor.save_now(notices);

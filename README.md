@@ -9,7 +9,7 @@ What it will hold:
 - **Drive**: documents, spreadsheets and Obsidian-style linked notes with a graph
 - **Characters**: your own wiki of characters, linkable to documents
 - **Images**: an image library that picks up Minecraft screenshots (Lunar Client and others)
-- **Skins**: a Minecraft skin editor (templates, auto-shading, UV view) and a skin library with a 3D viewer
+- **Skins**: a Minecraft skin editor (layers, selection, templates, LOTC-style auto-shading, UV view) and a skin library with a 3D viewer
 - **Send**: send files from one PC to another on your network, without a server
 - **Profile** and fully customizable light/dark **themes**
 
@@ -68,35 +68,60 @@ Open **Skins** in the rail. It has three views:
 **The editor**
 
 - **Top bar**: **File** (new empty skin or from a template, open a PNG, save, save as, rename,
-  save as template, export PNG), **Edit** (undo, redo), the arm width (**Classic** 4 px or
-  **Slim** 3 px), undo/redo, the skin's name (• means not saved yet; it saves itself after a
-  second) and **Export PNG**.
-- **Tool bar**: pencil, eraser, fill, colour picker, line, noise brush, and lighter/darker
-  for shading by hand; then the brush size and **Mirror** (paints the other arm or leg too).
-  Fill with `Shift` changes that colour everywhere on the layer.
-- **Viewport**: the player in 3D on a grid floor, or the flat texture (**3D | 2D**). Drag
-  with the right or middle mouse button (or with the left one next to the player) to turn,
-  scroll to zoom. **Front, Back, Right, Left, Top** turn the camera straight to a side.
+  save as template, **Export PNG…**, and **Export as Slim/Classic…**, which writes a copy
+  with the other arm width and leaves your skin as it is), **Edit** (undo, redo), the arm
+  width (**Classic** 4 px or **Slim** 3 px), undo/redo, the skin's name (• means not saved
+  yet; it saves itself after a second) and **Export PNG**.
+- **Tool bar**: pencil, eraser, fill, colour picker, noise brush, lighter/darker for shading
+  by hand, **HSL shift** (a brush that turns hue, saturation and lightness), **Line** and
+  **Rectangle** (drag from one end to the other; on the 3D player they stay on one face),
+  **Select** (by colour, lasso or block; `Shift` adds, `Ctrl` takes away, and the tools then
+  only paint inside it) and **Move** (drags the selected pixels of the layer). Then the
+  brush size and the mirrors, which combine: **Mirror** paints the other arm or leg too,
+  the next two flip within the face left ↔ right and top ↔ bottom. Fill with `Shift`
+  changes that colour everywhere on the layer.
+- **Viewport**: the player in 3D on a grid floor, or the flat texture (**3D | 2D**). Scroll
+  to zoom smoothly toward the pointer; drag with the right mouse button to pan; drag with
+  the middle button (or the left one next to the player) to turn. **Front, Back, Right,
+  Left, Top, Bottom** turn the camera straight to a side. The sliders button sets the
+  view's **light** (Minecraft-style darker sides, with a strength; off by default so you
+  see your colours as they are), the **background** colour and the **floor grid**. In 2D,
+  scroll zooms, the right or middle button pans, and the grid button shows pixel lines.
 - **Left panel**: the other view (the flat texture, "UV", next to the 3D player), which you
-  can paint on too, and the **Outliner**: an eye for the base layer, the overlay (hat,
-  jacket, sleeves, trousers) and each body part. Hiding only changes the view; the exported
-  skin keeps everything.
-- **Right panel**: the colour wheel (with RGB, HSL, HSV and hex), the skin's own **palette**
-  (right-click a colour to remove it or recolour it), recent colours, **Layers** and
-  **Auto-shade**. The side panels fold and can be made wider by dragging their edge.
+  can paint on too; the **colour** wheel (RGB, HSL, HSV and hex); and the **palette**: the
+  skin's own colours (right-click one to remove it or recolour it), recent colours and
+  **saved palettes**. Make a saved palette from the skin's colours (type a name, **From
+  skin**), add the current colour with **+**, right-click a colour to remove it. Saved
+  palettes are shared by all skins.
+- **Right panel**: **Layers**, the **Outliner** and **Auto-shade**. The Outliner has an eye
+  for the base layer, the overlay (hat, jacket, sleeves, trousers) and each body part, and a
+  lock for the base layer and the overlay. Eyes only change the view; the exported skin
+  keeps everything. A lock keeps every tool off. The side panels fold and can be made wider
+  by dragging their edge.
 
-**Layers** work like in an image editor: add, delete, move up/down, hide, opacity, and
+**Layers** work like in an image editor: add, delete, move up/down, hide, lock, opacity, and
 double-click to rename. A layer can be set not to get Auto-shade (eyes, a logo).
 
-**Auto-shade** shades a flat skin for you: light, shadow, a little texture and a slight
-colour shift (shadows lean cool, light warm). Open it, drag the **sun** around the player in
-the 3D view (or pick *Above*, *Top-left*, *Top-right*, *Front*), and tune *Strength*,
-*Texture* and *Colour shift*; you see the result straight away. Pecchi guesses which areas
-sit higher (a belt over a shirt, a jacket over the body); click an area and use **Higher** /
-**Lower** to correct it. **Apply** keeps it (one undo step), **Cancel** throws it away.
-Your own lighter/darker strokes are kept separately, so they survive every re-shade and
-recolour. **Bake shading…** paints all shading into the layers for good. A dot next to the
-Auto-shade button means you painted since it was applied.
+**Auto-shade** shades a flat skin in a hand-pixelled style, measured from real shaded skins:
+soft steps of about 2 % lightness, a slightly darker edge around each colour area, a lighter
+top, the lower part of each limb darker, shadow under belts and overlays, and colour shifts
+that stay subtle (darker pixels a little richer, lighter ones a little paler). It never
+lightens white to pure white or darkens black to pure black, and it shades busy, detailed
+areas less than flat ones, so a skin that is already shaded barely changes.
+
+- Pick a preset: **Soft LOTC** (the default, subtle), **Detailed LOTC** or **Rich Artistic**.
+- Tune **Intensity**, **Highlights**, **Shadows** and **Ambient occlusion**; under *Colour
+  and texture*: colour variation, hue shift, saturation, contrast, softness and temperature;
+  under *Light*: the light direction (or drag the **sun** around the player) and its
+  strength.
+- Pecchi guesses which areas sit higher (a belt over a shirt, a jacket over the body) and what
+  they are made of (skin, hair, leather, fabric); click an area to correct either.
+- Hold **Compare** to see the skin before, toggle **Original** to see it with no
+  Auto-shade at all, and **Reset** goes back to the preset.
+- **Apply** keeps it (one undo step), **Cancel** throws it away. **Show Auto-shade** turns it
+  off and on without losing it. Your own lighter/darker strokes are kept separately, so they
+  survive every re-shade and recolour. **Bake shading…** paints all shading into the layers
+  for good. A dot next to the Auto-shade button means you painted since it was applied.
 
 ![Auto-shade](docs/screenshots/skin-autoshade.png)
 
@@ -105,12 +130,16 @@ Auto-shade button means you painted since it was applied.
 | `Ctrl` + `Z` / `Ctrl` + `Y` (or `Ctrl` + `Shift` + `Z`) | Undo / redo |
 | `Ctrl` + `S` | Save now |
 | `Alt` + click | Pick the colour under the pointer |
-| `1` – `5`, `0` | Camera: front, back, right, left, top; `0` resets |
+| `1` – `6`, `0` | Camera: front, back, right, left, top, bottom; `0` resets angle, zoom and pan |
+| `+` / `-` | Zoom in / out |
+| `Ctrl` + `A` / `Ctrl` + `I` / `Esc` | Select all / invert the selection / select nothing |
+| `Delete` | Clear the selected pixels |
 
 **Where the files live**: each skin is a folder in `<vault>/skins/<name>/` with `skin.png`
 (the finished skin, ready for Minecraft), one `layer-<n>.png` per layer, `shade.png` and
 `hand.png` (the shading, kept apart from your paint) and `skin.json` (names, settings).
-Templates are the same kind of folder in `<vault>/skins/templates/`.
+Templates are the same kind of folder in `<vault>/skins/templates/`. Saved palettes are small
+JSON files in `<vault>/skins/.palettes/`.
 
 ![Skin library](docs/screenshots/skin-library.png)
 
