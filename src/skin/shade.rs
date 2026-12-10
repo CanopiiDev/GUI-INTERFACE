@@ -182,8 +182,10 @@ pub fn auto_shade(doc: &SkinDoc) -> ShadeMap {
                 continue;
             }
             let c = boxes[t.cuboid];
-            // Volume: the box's face bent a little toward its edges, so
-            // each box looks rounded, then lit by the sun.
+            // Volume: each face bends toward its edges like a pillow, so
+            // that at an edge it leans as far toward the next face as that
+            // face leans back: the light runs on around the corner instead
+            // of jumping. Then the sun lights it.
             let p = surface_point(doc.model, t);
             let (lo, hi) = c.bounds();
             let n = face_normal(t.face);
@@ -191,17 +193,24 @@ pub fn auto_shade(doc: &SkinDoc) -> ShadeMap {
             for a in 0..3 {
                 let mid = (lo[a] + hi[a]) / 2.0;
                 let half = ((hi[a] - lo[a]) / 2.0).max(0.5);
-                rounded[a] = n[a] + 0.6 * (p[a] - mid) / half;
+                // Only the directions along the face bend.
+                let along = if n[a] != 0.0 {
+                    0.0
+                } else {
+                    (p[a] - mid) / half
+                };
+                rounded[a] = n[a] + BEND * along;
             }
             let rounded = super::doc::normalize(rounded);
             let lit = rounded.iter().zip(&sun).map(|(a, b)| a * b).sum::<f32>();
             let mut light = (lit - 0.25) * strength * 90.0;
-            // Cast shadow from a higher area 1–2 texels toward the sun.
+            // Cast shadow from a higher area 1–3 texels toward the sun,
+            // fading with the distance.
             if let (Some(own), Some((dx, dy))) = (height(x, y), toward_sun(doc, t, sun)) {
                 let face = c.face_rect(t.face);
                 // The overlay's matching face lies over a base face.
                 let over = (!c.overlay).then(|| boxes[t.cuboid + 6].face_rect(t.face));
-                for (k, dark) in [(1, 60.0), (2, 30.0)] {
+                for (k, dark) in SHADOW_FADE {
                     let (nu, nv) = (t.u as i64 + dx * k, t.v as i64 + dy * k);
                     if nu < 0 || nv < 0 || nu >= face.w as i64 || nv >= face.h as i64 {
                         break;
@@ -217,8 +226,8 @@ pub fn auto_shade(doc: &SkinDoc) -> ShadeMap {
                     }
                 }
             }
-            // Texture: a little fixed noise per texel.
-            light += noise(x, y) * set.texture.clamp(0.0, 1.0) * 25.0;
+            // Texture: a little soft, fixed noise.
+            light += soft_noise(x, y) * set.texture.clamp(0.0, 1.0) * 25.0;
             let light = light.round().clamp(-127.0, 127.0);
             // Colour shift: shadows cool, light warm.
             let shift = set.color_shift.clamp(0.0, 1.0);
@@ -249,6 +258,30 @@ fn toward_sun(doc: &SkinDoc, t: Texel, sun: [f32; 3]) -> Option<(i64, i64)> {
         return None;
     }
     Some(((su / len).round() as i64, (sv / len).round() as i64))
+}
+
+/// How far a face bends toward its edges (1: it meets the next face at
+/// the same angle, so the light has no step there).
+const BEND: f32 = 1.0;
+
+/// How dark a cast shadow is 1, 2 and 3 texels from the higher area (times
+/// the strength).
+const SHADOW_FADE: [(i64, f32); 3] = [(1, 48.0), (2, 28.0), (3, 12.0)];
+
+/// [`noise`] blurred with its neighbours: grain without hard speckles,
+/// still fixed per texel, about −1..1.
+fn soft_noise(x: u32, y: u32) -> f32 {
+    let (x, y) = (x as i64, y as i64);
+    let at = |dx: i64, dy: i64| {
+        noise(
+            (x + dx).rem_euclid(64) as u32,
+            (y + dy).rem_euclid(64) as u32,
+        )
+    };
+    let near = at(1, 0) + at(-1, 0) + at(0, 1) + at(0, -1);
+    let corners = at(1, 1) + at(-1, 1) + at(1, -1) + at(-1, -1);
+    // The blur makes it quieter; scale it back up a bit.
+    (4.0 * at(0, 0) + 2.0 * near + corners) / 16.0 * 1.2
 }
 
 /// Fixed noise for texel (`x`, `y`), −1..1.
@@ -305,6 +338,79 @@ mod tests {
 
     fn light(m: &ShadeMap, x: u32, y: u32) -> i8 {
         m.light[(y * SKIN + x) as usize]
+    }
+
+    /// The default sun (top-left, in front), no texture.
+    fn default_sun(color: [u8; 4]) -> SkinDoc {
+        let mut d = flat(color);
+        d.settings.texture = 0.0;
+        d
+    }
+
+    #[test]
+    fn faces_meet_without_a_jump() {
+        let d = default_sun(GREY);
+        let m = auto_shade(&d);
+        // Head front (x 8..16) meets the head's left side (x 16..24) at
+        // x 15 | 16, and the head's top (y 0..8) at y 7 | 8.
+        for v in 8..16 {
+            let (a, b) = (light(&m, 15, v) as i32, light(&m, 16, v) as i32);
+            assert!((a - b).abs() <= 12, "row {v}: {a} vs {b}");
+        }
+        for x in 8..16 {
+            let (a, b) = (light(&m, x, 7) as i32, light(&m, x, 8) as i32);
+            assert!((a - b).abs() <= 12, "column {x}: {a} vs {b}");
+        }
+    }
+
+    #[test]
+    fn light_changes_gradually_within_a_face() {
+        let d = default_sun(GREY);
+        let m = auto_shade(&d);
+        let f = rect(Part::Body, false, Face::Front);
+        for y in f.y..f.y + f.h {
+            for x in f.x..f.x + f.w - 1 {
+                let step = (light(&m, x, y) as i32 - light(&m, x + 1, y) as i32).abs();
+                assert!(step <= 6, "{x},{y}: step {step}");
+            }
+        }
+    }
+
+    #[test]
+    fn cast_shadow_fades_out() {
+        let mut d = flat(SHIRT);
+        sun_above(&mut d);
+        let mut belt = PaintLayer::new("Belt");
+        let f = rect(Part::Body, false, Face::Front);
+        for x in f.x..f.x + f.w {
+            belt.pixels.put_pixel(x, f.y + 4, Rgba(BELT));
+        }
+        d.layers.push(belt);
+        let m = auto_shade(&d);
+        let x = f.x + 3;
+        let (a, b, c) = (
+            light(&m, x, f.y + 5),
+            light(&m, x, f.y + 6),
+            light(&m, x, f.y + 7),
+        );
+        assert!(a < b && b < c, "fades: {a} {b} {c}");
+    }
+
+    #[test]
+    fn texture_is_soft() {
+        let mut d = flat(GREY);
+        d.settings.strength = 0.0;
+        d.settings.texture = 1.0;
+        let m = auto_shade(&d);
+        let f = rect(Part::Body, false, Face::Front);
+        let mut biggest = 0;
+        for y in f.y..f.y + f.h {
+            for x in f.x..f.x + f.w - 1 {
+                biggest = biggest.max((light(&m, x, y) as i32 - light(&m, x + 1, y) as i32).abs());
+            }
+        }
+        assert!(biggest > 0, "there is some texture");
+        assert!(biggest <= 12, "no harsh speckles: {biggest}");
     }
 
     #[test]

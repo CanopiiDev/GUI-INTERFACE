@@ -265,6 +265,11 @@ pub fn apply_light(rgb: [u8; 3], light: i8, hue: i8) -> [u8; 3] {
     }
     let (mut h, mut s, mut l) = rgb_to_hsl(rgb);
     l = (l + light as f32 / 127.0 * 0.5).clamp(0.0, 1.0);
+    // Darker also means a little less saturated, so shadows go a deeper,
+    // softer tone instead of a louder one (HSL keeps the saturation).
+    if light < 0 {
+        s *= 1.0 - light.unsigned_abs() as f32 / 127.0 * 0.5;
+    }
     if hue != 0 {
         let amount = hue.unsigned_abs() as f32 / 127.0;
         // Shadows lean toward blue (240°), light toward yellow (60°).
@@ -272,7 +277,10 @@ pub fn apply_light(rgb: [u8; 3], light: i8, hue: i8) -> [u8; 3] {
         let diff = (target - h + 540.0) % 360.0 - 180.0; // shortest way, −180..180
         let step = (amount * 30.0).min(diff.abs());
         h = (h + step * diff.signum() + 360.0) % 360.0;
-        s = (s + amount * 0.15).min(1.0);
+        // Warm light gets a touch richer; shadows only turn.
+        if hue > 0 {
+            s = (s + amount * 0.15).min(1.0);
+        }
     }
     hsl_to_rgb(h, s, l)
 }
@@ -484,6 +492,20 @@ mod tests {
         assert!(d.shade.is_empty());
         assert!(d.hand.iter().all(|&v| v == 0));
         assert!(!d.shade_stale);
+    }
+
+    #[test]
+    fn darkening_mutes_the_colour_a_little() {
+        // Skin tone in shadow should go a deeper, softer brown, not a
+        // brighter orange.
+        let skin = [222, 172, 132];
+        let (_, s0, _) = rgb_to_hsl(skin);
+        let (_, s1, l1) = rgb_to_hsl(apply_light(skin, -50, 0));
+        assert!(s1 < s0 - 0.05, "saturation {s0} -> {s1}");
+        assert!(l1 < rgb_to_hsl(skin).2, "still darker");
+        // Lightening leaves the saturation alone.
+        let (_, s2, _) = rgb_to_hsl(apply_light(skin, 30, 0));
+        assert!((s2 - s0).abs() < 0.03);
     }
 
     #[test]
