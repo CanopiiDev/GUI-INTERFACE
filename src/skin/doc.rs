@@ -51,8 +51,6 @@ pub enum Preset {
     RichArtistic,
 }
 
-// Used by the Auto-shade panel (next step) and the tests.
-#[allow(dead_code)]
 impl Preset {
     pub const ALL: [Preset; 3] = [Preset::SoftLotc, Preset::DetailedLotc, Preset::RichArtistic];
 
@@ -82,7 +80,6 @@ pub enum Material {
     Cloth,
 }
 
-#[allow(dead_code)]
 impl Material {
     pub const ALL: [Material; 9] = [
         Material::Auto,
@@ -287,6 +284,8 @@ pub struct SkinDoc {
     pub palette: Vec<[u8; 4]>,
     /// The layers changed since Auto-shade was applied.
     pub shade_stale: bool,
+    /// Whether the Auto-shade shows (off: kept, but not drawn or exported).
+    pub shade_on: bool,
 }
 
 impl SkinDoc {
@@ -304,6 +303,7 @@ impl SkinDoc {
             materials: Vec::new(),
             palette: Vec::new(),
             shade_stale: false,
+            shade_on: true,
         }
     }
 
@@ -344,7 +344,7 @@ impl SkinDoc {
     /// hand shading applied, alpha kept.
     fn shade_texel(&self, i: usize, px: [u8; 4], shaded: bool) -> [u8; 4] {
         let mut rgb = [px[0], px[1], px[2]];
-        if shaded {
+        if shaded && self.shade_on {
             rgb = apply_shade(
                 rgb,
                 self.shade.light[i],
@@ -480,15 +480,21 @@ pub fn apply_shade(rgb: [u8; 3], light: i8, hue: i8, sat: i8) -> [u8; 3] {
         dl = dl.min((0.96 - l).max(0.0));
     } else {
         dl *= (l / 0.3).clamp(0.25, 1.0);
+        // Shadows never take more than 40% of the lightness: blacks keep
+        // their detail.
+        dl = dl.max(-l * 0.4);
     }
     l = (l + dl).clamp(0.0, 1.0);
     if hue != 0 {
         let amount = hue.unsigned_abs() as f32 / 127.0;
         let target = if hue < 0 { 240.0 } else { 60.0 };
         if s < 0.08 {
-            // Grey: tint it instead of turning a hue it doesn't have.
-            h = target;
-            s = (s + amount * 0.25).min(0.2);
+            // Grey: tint it instead of turning a hue it doesn't have, but
+            // only faintly, and not near black (charcoal stays charcoal).
+            if l > 0.22 {
+                h = target;
+                s = (s + amount * 0.2).min(0.12);
+            }
         } else {
             let diff = (target - h + 540.0) % 360.0 - 180.0;
             let step = (amount * 30.0).min(diff.abs());
@@ -561,6 +567,21 @@ pub fn hsl_to_rgb(h: f32, s: f32, l: f32) -> [u8; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grey_shadows_get_a_faint_cool_tint_but_charcoal_stays_neutral() {
+        let [r, g, b] = apply_shade([235, 235, 235], -20, -40, 0);
+        assert!(b > r && b > g, "white cloth: grey-blue shadow {r} {g} {b}");
+        assert!(b as i32 - r as i32 <= 20, "only faint: {r} {g} {b}");
+        let [r, g, b] = apply_shade([30, 30, 30], -10, -40, 0);
+        assert!(r == g && g == b, "charcoal stays neutral: {r} {g} {b}");
+    }
+
+    #[test]
+    fn shade_protects_white_and_black() {
+        assert_ne!(apply_shade([250, 250, 250], 60, 0, 0), [255, 255, 255]);
+        assert_ne!(apply_shade([8, 8, 8], -60, 0, 0), [0, 0, 0]);
+    }
 
     fn named(names: &[&str]) -> SkinDoc {
         let mut d = SkinDoc::new("t", Model::Classic);

@@ -179,11 +179,10 @@ impl Editor {
     pub fn refresh(&mut self) -> bool {
         let shade = &mut self.shade;
         let img = self.session.as_ref().map(|s| {
-            // With the Auto-shade panel open, show its preview.
+            // With the Auto-shade panel open, show its preview (or the skin
+            // before, or the bare paint).
             let picture = if shade.open {
-                let mut d = s.doc.clone();
-                d.shade = shade.preview(&s.doc).clone();
-                d.composite()
+                shade.picture(&s.doc)
             } else {
                 s.doc.composite()
             };

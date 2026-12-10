@@ -82,6 +82,13 @@ struct Meta {
     palette: Vec<[u8; 4]>,
     #[serde(default)]
     shade_stale: bool,
+    #[serde(default = "yes")]
+    shade_on: bool,
+}
+
+/// `true`, for fields that default to on.
+fn yes() -> bool {
+    true
 }
 
 /// One layer's settings (its pixels are in `layer-<n>.png`).
@@ -114,6 +121,7 @@ impl Meta {
             materials: doc.materials.clone(),
             palette: doc.palette.clone(),
             shade_stale: doc.shade_stale,
+            shade_on: doc.shade_on,
         }
     }
 }
@@ -206,6 +214,7 @@ pub fn load(dir: &Path) -> Result<SkinDoc, String> {
         materials: meta.materials,
         palette: meta.palette,
         shade_stale: meta.shade_stale,
+        shade_on: meta.shade_on,
     })
 }
 
@@ -385,6 +394,7 @@ mod tests {
         assert_eq!(back.settings.strength, 0.4);
         assert_eq!(back.settings.ao, ShadeSettings::default().ao);
         assert!(back.materials.is_empty());
+        assert!(back.shade_on, "shading shows by default");
         assert!(back.shade.sat.iter().all(|&v| v == 0));
         assert_eq!(back.shade.light, d.shade.light);
     }
