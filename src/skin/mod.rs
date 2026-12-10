@@ -6,6 +6,7 @@ pub mod doc;
 pub mod history;
 pub mod layout;
 pub mod session;
+pub mod shade;
 pub mod store;
 pub mod tools;
 pub mod view3d;
