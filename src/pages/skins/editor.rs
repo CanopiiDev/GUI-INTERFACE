@@ -196,12 +196,45 @@ impl Editor {
 
     /// Saves unsaved changes now.
     pub fn save_now(&mut self, notices: &mut Notices) {
-        if let Some(s) = &mut self.session
-            && s.autosave_in(Instant::now()).is_some()
-            && let Err(e) = s.save()
+        let now = Instant::now();
+        if self
+            .session
+            .as_ref()
+            .is_some_and(|s| s.autosave_in(now).is_some())
         {
-            notices.push(NoticeKind::Error, format!("Couldn't save the skin: {e}"));
+            self.store(notices, now);
         }
+    }
+
+    /// Saves the open skin. While saving keeps failing, only the first
+    /// failure shows a warning.
+    fn store(&mut self, notices: &mut Notices, now: Instant) -> bool {
+        let Some(s) = &mut self.session else {
+            return true;
+        };
+        match s.autosave(now) {
+            Ok(()) => self.save_failing = false,
+            Err(e) => {
+                if !self.save_failing {
+                    notices.push(NoticeKind::Error, format!("Couldn't save the skin: {e}"));
+                }
+                self.save_failing = true;
+            }
+        }
+        !self.save_failing
+    }
+
+    /// Opens the skin in `dir`: saves the open skin first, and keeps it as
+    /// it is (undo history too) if `dir` is the skin already open. Returns
+    /// whether the skin in `dir` is open now.
+    pub fn open_folder(&mut self, dir: &std::path::Path, notices: &mut Notices) -> bool {
+        let is_open = |ed: &Editor| ed.session.as_ref().is_some_and(|s| s.dir == dir);
+        if !is_open(self) {
+            // Save before reading: `dir` may hold what is being edited.
+            self.save_now(notices);
+            self.open(Session::open(dir), notices);
+        }
+        is_open(self)
     }
 
     /// Switches to `opened` (saving the current skin first), or reports why
@@ -1175,17 +1208,12 @@ impl Editor {
     fn autosave(&mut self, ctx: &egui::Context, notices: &mut Notices, now: Instant) {
         let Some(s) = &mut self.session else { return };
         match s.autosave_in(now) {
-            Some(wait) if wait.is_zero() => match s.autosave(now) {
-                Ok(()) => self.save_failing = false,
-                Err(e) => {
-                    // Tried again a second later; one warning per failing streak.
-                    if !self.save_failing {
-                        notices.push(NoticeKind::Error, format!("Couldn't save the skin: {e}"));
-                    }
-                    self.save_failing = true;
+            Some(wait) if wait.is_zero() => {
+                if !self.store(notices, now) {
+                    // Tried again a second later.
                     ctx.request_repaint_after(AUTOSAVE_DELAY);
                 }
-            },
+            }
             Some(wait) => ctx.request_repaint_after(wait),
             None => {}
         }
@@ -1338,8 +1366,40 @@ mod tests {
         for frame in 0..190 {
             let now = t0 + Duration::from_secs(2) + Duration::from_millis(frame * 16);
             ed.autosave(&ctx, &mut notices, now);
+            // The Library saves pending edits on each of its frames too.
+            ed.save_now(&mut notices);
         }
         assert_eq!(notices.iter().count(), 1, "one warning, not one per frame");
+    }
+
+    #[test]
+    fn opening_the_open_skin_keeps_the_latest_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ed = Editor {
+            session: Some(Session::new_empty(dir.path(), Model::Classic).unwrap()),
+            ..Editor::default()
+        };
+        let mut notices = Notices::default();
+        let paint = |ed: &mut Editor| {
+            let s = ed.session.as_mut().unwrap();
+            s.edit(Instant::now(), |d| {
+                tools::stamp(d, Tool::Pencil, &Brush::default(), 9, 9, 0)
+            });
+        };
+        // Same folder, edit not yet autosaved: nothing is reloaded.
+        paint(&mut ed);
+        let first = ed.session.as_ref().unwrap().dir.clone();
+        let edited = ed.session.as_ref().unwrap().doc.clone();
+        ed.open_folder(&first, &mut notices);
+        let s = ed.session.as_ref().unwrap();
+        assert_eq!(s.doc, edited);
+        assert!(s.can_undo(), "undo history kept");
+        // Another folder: the open skin is saved first.
+        let other = Session::new_empty(dir.path(), Model::Slim).unwrap().dir;
+        ed.open_folder(&other, &mut notices);
+        assert_eq!(ed.session.as_ref().unwrap().dir, other);
+        assert_eq!(Session::open(&first).unwrap().doc.layers, edited.layers);
+        assert_eq!(notices.iter().count(), 0);
     }
 
     #[test]
