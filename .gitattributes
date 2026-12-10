@@ -1,0 +1,3 @@
+# Keep line endings as LF everywhere, also on Windows checkouts (the
+# release workflow reads Cargo.toml with sed).
+* text=auto eol=lf

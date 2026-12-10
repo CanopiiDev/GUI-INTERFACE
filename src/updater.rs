@@ -148,6 +148,12 @@ impl Updater {
         }
     }
 
+    /// `true` while an update is being downloaded and installed: closing
+    /// Pecchi then could leave it half-replaced.
+    pub fn is_busy(&self) -> bool {
+        matches!(self.state, UpdateState::Downloading(_))
+    }
+
     /// Hides the offer until the next start (the × button).
     pub fn dismiss(&mut self) {
         self.dismissed = true;
@@ -257,6 +263,24 @@ mod tests {
             updater.visible(),
             Some(&UpdateState::Available(release("0.2.0")))
         );
+    }
+
+    #[test]
+    fn busy_only_while_downloading() {
+        let mut updater = offering("0.2.0");
+        assert!(!updater.is_busy());
+        let (tx, rx) = mpsc::channel::<()>();
+        updater.start_download(
+            move |_| {
+                let _ = rx.recv();
+                Err("stopped".into())
+            },
+            || {},
+        );
+        assert!(updater.is_busy());
+        tx.send(()).unwrap();
+        finish(&mut updater);
+        assert!(!updater.is_busy());
     }
 
     #[test]

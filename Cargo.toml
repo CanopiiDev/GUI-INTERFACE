@@ -27,7 +27,10 @@ auto-launch = "0.6"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 # Decoding background and avatar images.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
-ureq = { version = "3", features = ["json"] }
+# Updates: a small blocking HTTP client to ask GitHub for the latest release
+# (trusting the computer's own certificates), SHA-256 to check the download,
+# and swapping the running .exe for the new one.
+ureq = { version = "3", features = ["json", "platform-verifier"] }
 sha2 = "0.11"
 self-replace = "1.5"
 
