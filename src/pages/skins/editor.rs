@@ -37,6 +37,7 @@ use crate::notices::{NoticeKind, Notices};
 use crate::pages::AppContext;
 use crate::shell::widgets::{empty_message, icon_text};
 use crate::skin::layout::{Face, Model, Part, cuboids, texel_at};
+use crate::skin::select::{self, Combine, Selection};
 use crate::skin::session::{AUTOSAVE_DELAY, Session};
 use crate::skin::tools::{self, Brush, Tool};
 use crate::skin::view3d::{self, Camera, ViewAngle, Visibility};
@@ -80,6 +81,29 @@ struct Stroke {
     last_texel: Option<(u32, u32)>,
 }
 
+/// How the Select tool picks texels.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SelectMode {
+    /// Every texel of the clicked colour on the layer.
+    #[default]
+    Color,
+    /// Drawn around with the mouse.
+    Lasso,
+    /// The whole block (head, arm, …) clicked.
+    Block,
+}
+
+/// How a pick combines with the selection: Shift adds, Ctrl takes away.
+fn combine_for(mods: egui::Modifiers) -> Combine {
+    if mods.shift {
+        Combine::Add
+    } else if mods.command || mods.ctrl {
+        Combine::Subtract
+    } else {
+        Combine::Replace
+    }
+}
+
 /// A name prompt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NameDialog {
@@ -121,6 +145,14 @@ pub struct Editor {
     orbiting: bool,
     /// The last autosave failed (so the warning isn't repeated each retry).
     save_failing: bool,
+    /// The texels the tools may change; empty means all of them.
+    pub selection: Selection,
+    /// How the Select tool picks.
+    pub select_mode: SelectMode,
+    /// The lasso being drawn: on which canvas, and its points.
+    lasso: Option<(Which, Vec<Pos2>, egui::Modifiers)>,
+    /// The texels the HSL shift brush changed in this stroke.
+    done: Selection,
     /// Varies the Noise tool from dab to dab.
     seed: u64,
     dialog: Option<(NameDialog, String)>,
@@ -243,6 +275,8 @@ impl Editor {
                 self.save_now(notices);
                 self.session = Some(s);
                 self.stroke = None;
+                self.lasso = None;
+                self.selection = Selection::default();
                 self.shade.cancel();
             }
             Err(e) => notices.push(NoticeKind::Error, format!("Couldn't open the skin: {e}")),
@@ -335,6 +369,27 @@ impl Editor {
         if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Num0)) {
             self.camera = Camera::default();
         }
+        // Selection: Ctrl+A all, Ctrl+I invert, Esc none, Delete clears it.
+        let (all, invert, none, delete) = ui.input_mut(|i| {
+            (
+                i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::A)),
+                i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::I)),
+                i.consume_key(Modifiers::NONE, Key::Escape),
+                i.consume_key(Modifiers::NONE, Key::Delete),
+            )
+        });
+        if all {
+            self.select_all();
+        }
+        if invert {
+            self.invert_selection();
+        }
+        if none {
+            self.deselect();
+        }
+        if delete {
+            self.delete_selection(now);
+        }
         let Some(s) = &mut self.session else { return };
         if undo {
             s.undo(now);
@@ -381,6 +436,35 @@ impl Editor {
                         .clicked()
                     {
                         s.redo(now);
+                    }
+                    ui.separator();
+                    if ui
+                        .add(egui::Button::new("Select all").shortcut_text("Ctrl+A"))
+                        .clicked()
+                    {
+                        self.select_all();
+                    }
+                    if ui
+                        .add(egui::Button::new("Invert selection").shortcut_text("Ctrl+I"))
+                        .clicked()
+                    {
+                        self.invert_selection();
+                    }
+                    let has = !self.selection.is_empty();
+                    if ui
+                        .add_enabled(has, egui::Button::new("Deselect").shortcut_text("Esc"))
+                        .clicked()
+                    {
+                        self.deselect();
+                    }
+                    if ui
+                        .add_enabled(
+                            has,
+                            egui::Button::new("Clear selected texels").shortcut_text("Del"),
+                        )
+                        .clicked()
+                    {
+                        self.delete_selection(now);
                     }
                 });
             });
@@ -600,6 +684,16 @@ impl Editor {
             (Tool::Noise, icon::DOTS_NINE, "Noise brush"),
             (Tool::Lighten, icon::SUN, "Lighter (hand shading)"),
             (Tool::Darken, icon::MOON, "Darker (hand shading)"),
+            (
+                Tool::HslShift,
+                icon::SLIDERS_HORIZONTAL,
+                "HSL shift: change hue, saturation and lightness of what is painted",
+            ),
+            (
+                Tool::Select,
+                icon::SELECTION,
+                "Select (Shift adds, Ctrl takes away; the tools then only paint there)",
+            ),
         ];
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
@@ -615,9 +709,14 @@ impl Editor {
             ui.separator();
             ui.spacing_mut().item_spacing.x = 6.0;
             ui.spacing_mut().slider_width = 90.0;
+            if self.tool == Tool::Select {
+                self.select_options(ui);
+                return;
+            }
             ui.label("Size");
             ui.add(egui::Slider::new(&mut self.brush.size, 1..=4));
             match self.tool {
+                Tool::HslShift => self.hsl_options(ui),
                 Tool::Noise => {
                     ui.label("Noise");
                     ui.add(egui::Slider::new(&mut self.brush.noise, 0.0..=1.0));
@@ -635,6 +734,103 @@ impl Editor {
             )
             .on_hover_text("Also paint the other side (right arm ↔ left arm, …)");
         });
+    }
+
+    /// The Select tool's options: how it picks, and what to do with the
+    /// selection.
+    fn select_options(&mut self, ui: &mut egui::Ui) {
+        let modes = [
+            (
+                SelectMode::Color,
+                icon::MAGIC_WAND,
+                "Colour",
+                "Every texel of the clicked colour on the layer",
+            ),
+            (
+                SelectMode::Lasso,
+                icon::LASSO,
+                "Lasso",
+                "Draw round the texels",
+            ),
+            (
+                SelectMode::Block,
+                icon::CUBE_FOCUS,
+                "Block",
+                "The whole block clicked (head, arm, …)",
+            ),
+        ];
+        for (mode, symbol, text, tip) in modes {
+            ui.selectable_value(&mut self.select_mode, mode, label(symbol, text))
+                .on_hover_text(tip);
+        }
+        ui.separator();
+        if ui
+            .button(label(icon::SELECTION_ALL, "All"))
+            .on_hover_text("Select everything (Ctrl+A)")
+            .clicked()
+        {
+            self.select_all();
+        }
+        if ui
+            .button(label(icon::SELECTION_INVERSE, "Invert"))
+            .on_hover_text("Ctrl+I")
+            .clicked()
+        {
+            self.invert_selection();
+        }
+        let has = !self.selection.is_empty();
+        if ui
+            .add_enabled(has, egui::Button::new(label(icon::SELECTION_SLASH, "None")))
+            .on_hover_text("Deselect (Esc)")
+            .clicked()
+        {
+            self.deselect();
+        }
+    }
+
+    /// The HSL shift brush's sliders, and applying them to the selection.
+    fn hsl_options(&mut self, ui: &mut egui::Ui) {
+        let hsl = &mut self.brush.hsl;
+        ui.label("Hue");
+        ui.add(
+            egui::Slider::new(&mut hsl.hue, -180.0..=180.0)
+                .suffix("°")
+                .step_by(1.0),
+        );
+        ui.label("Saturation");
+        let mut sat = hsl.saturation * 100.0;
+        if ui
+            .add(
+                egui::Slider::new(&mut sat, -100.0..=100.0)
+                    .suffix(" %")
+                    .step_by(1.0),
+            )
+            .changed()
+        {
+            hsl.saturation = sat / 100.0;
+        }
+        ui.label("Lightness");
+        let mut light = hsl.lightness * 100.0;
+        if ui
+            .add(
+                egui::Slider::new(&mut light, -100.0..=100.0)
+                    .suffix(" %")
+                    .step_by(1.0),
+            )
+            .changed()
+        {
+            hsl.lightness = light / 100.0;
+        }
+        if ui
+            .add_enabled(
+                !self.selection.is_empty(),
+                egui::Button::new("Apply to selection"),
+            )
+            .on_hover_text("Shift every selected texel on the layer at once")
+            .clicked()
+        {
+            self.shift_selection(Instant::now());
+        }
     }
 
     /// The other view (UV or Preview), then the colour and the palette.
@@ -936,6 +1132,14 @@ impl Editor {
                     );
                     canvas::paint_sun(&painter, theme, rect, &self.camera, self.shade.settings.sun);
                 }
+                canvas::paint_selection_3d(
+                    &painter,
+                    rect,
+                    model,
+                    &self.camera,
+                    &self.vis,
+                    &self.selection,
+                );
             }
             Which::TwoD => {
                 let Some(tex) = self.texture.as_ref().map(|t| t.id()) else {
@@ -946,7 +1150,13 @@ impl Editor {
                 if self.shade.open {
                     canvas::paint_marked_2d(&painter, theme, tex_rect, &self.shade.marked);
                 }
+                canvas::paint_selection_2d(&painter, tex_rect, &self.selection);
             }
+        }
+        if let Some((w, points, _)) = &self.lasso
+            && *w == which
+        {
+            canvas::paint_lasso(&painter, points);
         }
     }
 
@@ -1001,12 +1211,21 @@ impl Editor {
         if released {
             self.shade.dragging_sun = false;
         }
-        // Start: on a texel, use the tool; on the 3D background, turn.
+        // The lasso starts anywhere on the canvas, on the model or not.
+        let lassoing = self.tool == Tool::Select && self.select_mode == SelectMode::Lasso;
         if pressed
+            && lassoing
+            && !self.shade.open
+            && resp.contains_pointer()
+            && let Some(p) = pos
+        {
+            self.lasso = Some((which, vec![p], mods));
+        } else if pressed
             && !on_sun
             && resp.contains_pointer()
             && let Some(p) = pos
         {
+            // Start: on a texel, use the tool; on the 3D background, turn.
             match map(p) {
                 Some(t) => self.start(which, p, t, mods, now),
                 None if which == Which::ThreeD => self.orbiting = true,
@@ -1029,7 +1248,26 @@ impl Editor {
                 st.last = p;
             }
         }
+        if let Some((w, points, _)) = &mut self.lasso
+            && *w == which
+            && down
+            && let Some(p) = pos
+            && points.last().is_none_or(|l| (p - *l).length() >= 2.0)
+        {
+            points.push(p);
+        }
         if released {
+            if self.lasso.as_ref().is_some_and(|(w, _, _)| *w == which)
+                && let Some((_, points, start_mods)) = self.lasso.take()
+            {
+                let pick = match which {
+                    Which::TwoD => canvas::lasso_2d(model, canvas::texture_rect(rect), &points),
+                    Which::ThreeD => {
+                        view3d::visible_in_polygon(model, &shown, rect, &cam, &vis, &points)
+                    }
+                };
+                self.selection.combine(&pick, combine_for(start_mods));
+            }
             self.release(which);
             self.orbiting = false;
         }
@@ -1065,6 +1303,56 @@ impl Editor {
         }
     }
 
+    /// The Select tool clicked texel `t` (by colour or by block).
+    fn select_at(&mut self, t: (u32, u32), mods: egui::Modifiers) {
+        let Some(s) = &self.session else { return };
+        let pick = match self.select_mode {
+            SelectMode::Color => select::by_color(&s.doc, t.0, t.1),
+            SelectMode::Block => select::by_block(s.doc.model, t.0, t.1),
+            SelectMode::Lasso => return,
+        };
+        self.selection.combine(&pick, combine_for(mods));
+    }
+
+    /// Selects every texel.
+    pub fn select_all(&mut self) {
+        if let Some(s) = &self.session {
+            self.selection = Selection::all(s.doc.model);
+        }
+    }
+
+    /// Selects nothing (the tools work everywhere again).
+    pub fn deselect(&mut self) {
+        self.selection = Selection::default();
+    }
+
+    /// Selects what isn't selected.
+    pub fn invert_selection(&mut self) {
+        if let Some(s) = &self.session {
+            self.selection.invert(s.doc.model);
+        }
+    }
+
+    /// Clears the selected texels on the active layer: one undo step.
+    pub fn delete_selection(&mut self, now: Instant) {
+        let sel = &self.selection;
+        if let Some(s) = &mut self.session
+            && !sel.is_empty()
+        {
+            s.edit(now, |d| tools::erase_selection(d, sel));
+        }
+    }
+
+    /// Applies the HSL shift to the whole selection: one undo step.
+    pub fn shift_selection(&mut self, now: Instant) {
+        let (sel, shift) = (&self.selection, self.brush.hsl);
+        if let Some(s) = &mut self.session
+            && !sel.is_empty()
+        {
+            s.edit(now, |d| tools::shift_selection(d, sel, &shift));
+        }
+    }
+
     /// A press on texel `t`.
     fn start(&mut self, which: Which, p: Pos2, t: (u32, u32), mods: egui::Modifiers, now: Instant) {
         let Some(s) = &mut self.session else { return };
@@ -1080,9 +1368,14 @@ impl Editor {
             }
             return;
         }
+        if self.tool == Tool::Select {
+            self.select_at(t, mods);
+            return;
+        }
         if matches!(self.tool, Tool::Pencil | Tool::Fill | Tool::Noise) {
             remember(&mut self.recent, self.brush.color);
         }
+        let only = (!self.selection.is_empty()).then_some(&self.selection);
         match self.tool {
             Tool::Fill => {
                 let (color, mirror) = (self.brush.color, self.brush.mirror);
@@ -1092,13 +1385,14 @@ impl Editor {
                     // Shift: every texel of that colour on the layer (like
                     // Blockbench's colour fill). Heights follow the colour.
                     let from = [under[0], under[1], under[2]];
-                    s.edit(now, |d| tools::recolor(d, layer, from, rgb(color)));
+                    s.edit(now, |d| tools::recolor_in(d, layer, from, rgb(color), only));
                 } else {
-                    s.edit(now, |d| tools::fill(d, t.0, t.1, color, mirror));
+                    s.edit(now, |d| tools::fill_in(d, t.0, t.1, color, mirror, only));
                 }
             }
             _ => {
                 s.begin_stroke();
+                self.done = Selection::default();
                 self.stroke = Some(Stroke {
                     which,
                     last: p,
@@ -1118,8 +1412,16 @@ impl Editor {
         st.last_texel = Some(t);
         self.seed = self.seed.wrapping_add(1);
         let (tool, brush, seed) = (self.tool, self.brush.clone(), self.seed);
+        let only = (!self.selection.is_empty()).then_some(&self.selection);
+        let done = &mut self.done;
         if let Some(s) = &mut self.session {
-            s.edit(now, |d| tools::stamp(d, tool, &brush, t.0, t.1, seed));
+            s.edit(now, |d| {
+                let mut limit = tools::Limit {
+                    only,
+                    done: Some(done),
+                };
+                tools::stamp_in(d, tool, &brush, t.0, t.1, seed, &mut limit)
+            });
         }
     }
 
@@ -1412,6 +1714,119 @@ mod tests {
         s.edit(now, |d| tools::fill(d, 40, 10, [1, 2, 3, 255], false));
         assert!(s.undo(now));
         assert!(s.can_undo(), "the stroke is still there to undo");
+    }
+
+    fn editor_with_colours() -> (tempfile::TempDir, Editor) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ed = Editor {
+            session: Some(Session::new_empty(dir.path(), Model::Classic).unwrap()),
+            ..Editor::default()
+        };
+        let s = ed.session.as_mut().unwrap();
+        s.edit(Instant::now(), |d| {
+            let px = &mut d.layers[0].pixels;
+            px.put_pixel(9, 9, image::Rgba([200, 0, 0, 255]));
+            px.put_pixel(40, 22, image::Rgba([200, 0, 0, 255]));
+            px.put_pixel(10, 9, image::Rgba([0, 0, 200, 255]));
+        });
+        (dir, ed)
+    }
+
+    #[test]
+    fn select_by_colour_shift_adds_ctrl_takes_away() {
+        let (_dir, mut ed) = editor_with_colours();
+        ed.tool = Tool::Select;
+        let now = Instant::now();
+        let none = egui::Modifiers::NONE;
+        ed.start(Which::TwoD, Pos2::ZERO, (9, 9), none, now);
+        assert_eq!(ed.selection.texels(), vec![(9, 9), (40, 22)]);
+        ed.start(
+            Which::TwoD,
+            Pos2::ZERO,
+            (10, 9),
+            egui::Modifiers::SHIFT,
+            now,
+        );
+        assert_eq!(ed.selection.texels(), vec![(9, 9), (10, 9), (40, 22)]);
+        ed.start(
+            Which::TwoD,
+            Pos2::ZERO,
+            (9, 9),
+            egui::Modifiers::COMMAND,
+            now,
+        );
+        assert_eq!(ed.selection.texels(), vec![(10, 9)]);
+        // By block: the whole head.
+        ed.select_mode = SelectMode::Block;
+        ed.start(Which::TwoD, Pos2::ZERO, (9, 9), none, now);
+        assert_eq!(ed.selection.texels().len(), 6 * 64);
+        ed.deselect();
+        assert!(ed.selection.is_empty());
+        // Selecting isn't an undo step.
+        let s = ed.session.as_mut().unwrap();
+        assert!(s.undo(now) && !s.can_undo());
+    }
+
+    #[test]
+    fn painting_stays_inside_the_selection() {
+        let (_dir, mut ed) = editor_with_colours();
+        ed.selection.insert(12, 12);
+        ed.tool = Tool::Pencil;
+        ed.brush.size = 4;
+        ed.start(
+            Which::TwoD,
+            Pos2::ZERO,
+            (12, 12),
+            egui::Modifiers::NONE,
+            Instant::now(),
+        );
+        ed.release(Which::TwoD);
+        let px = &ed.session.as_ref().unwrap().doc.layers[0].pixels;
+        assert_eq!(px.get_pixel(12, 12).0, ed.brush.color);
+        assert_eq!(px.get_pixel(11, 12).0[3], 0, "outside the selection");
+    }
+
+    #[test]
+    fn delete_and_shift_selection_are_one_undo_step_each() {
+        let (_dir, mut ed) = editor_with_colours();
+        let now = Instant::now();
+        ed.select_all();
+        ed.brush.hsl.hue = 120.0;
+        ed.shift_selection(now);
+        let px = |ed: &Editor, x, y| {
+            ed.session.as_ref().unwrap().doc.layers[0]
+                .pixels
+                .get_pixel(x, y)
+                .0
+        };
+        assert_eq!(px(&ed, 9, 9), [0, 200, 0, 255]);
+        ed.selection = Selection::default();
+        ed.selection.insert(9, 9);
+        ed.delete_selection(now);
+        assert_eq!(px(&ed, 9, 9)[3], 0);
+        assert_eq!(
+            px(&ed, 40, 22),
+            [0, 200, 0, 255],
+            "only the selection is cleared"
+        );
+        let s = ed.session.as_mut().unwrap();
+        assert!(s.undo(now));
+        assert!(s.undo(now));
+        assert_eq!(s.doc.layers[0].pixels.get_pixel(9, 9).0, [200, 0, 0, 255]);
+        // Nothing selected: Delete does nothing.
+        ed.deselect();
+        ed.delete_selection(now);
+        let s = ed.session.as_mut().unwrap();
+        assert!(s.undo(now) && !s.can_undo(), "only the setup edit is left");
+    }
+
+    #[test]
+    fn opening_another_skin_clears_the_selection() {
+        let (dir, mut ed) = editor_with_colours();
+        ed.select_all();
+        let other = Session::new_empty(dir.path(), Model::Slim).unwrap();
+        ed.open(Ok(other), &mut Notices::default());
+        assert!(ed.selection.is_empty());
     }
 
     #[test]

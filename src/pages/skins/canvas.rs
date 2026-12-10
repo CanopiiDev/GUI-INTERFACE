@@ -5,6 +5,7 @@ use eframe::egui::{self, Color32, Pos2, Rect, Shape, Stroke, TextureId, pos2, ve
 use image::RgbaImage;
 
 use crate::skin::layout::{Face, Model, SKIN, cuboids, texel_at};
+use crate::skin::select::{self, Selection};
 use crate::skin::view3d::{self, Camera, Visibility};
 use crate::theme::Theme;
 
@@ -25,6 +26,76 @@ pub fn texel_2d(tex_rect: Rect, pos: Pos2) -> Option<(u32, u32)> {
     let x = ((pos.x - tex_rect.min.x) / cell).floor() as u32;
     let y = ((pos.y - tex_rect.min.y) / cell).floor() as u32;
     (x < SKIN && y < SKIN).then_some((x, y))
+}
+
+/// The texels inside the lasso `points` drawn on the 2D view of
+/// `tex_rect`.
+pub fn lasso_2d(model: Model, tex_rect: Rect, points: &[Pos2]) -> Selection {
+    let cell = tex_rect.width() / SKIN as f32;
+    let poly: Vec<(f32, f32)> = points
+        .iter()
+        .map(|p| ((p.x - tex_rect.min.x) / cell, (p.y - tex_rect.min.y) / cell))
+        .collect();
+    select::in_polygon(model, &poly)
+}
+
+/// The tint over selected texels.
+const SELECTED: Color32 = Color32::from_rgba_premultiplied(40, 70, 115, 110);
+
+/// Shows the selection in the 2D view: a tint, and a line round its edge.
+pub fn paint_selection_2d(painter: &egui::Painter, tex_rect: Rect, sel: &Selection) {
+    let cell = tex_rect.width() / SKIN as f32;
+    let line = Stroke::new(1.5, Color32::WHITE);
+    for (x, y) in sel.texels() {
+        let r = Rect::from_min_size(
+            tex_rect.min + vec2(x as f32, y as f32) * cell,
+            egui::Vec2::splat(cell),
+        );
+        painter.rect_filled(r, 0.0, SELECTED);
+        // An edge where the neighbour isn't selected.
+        let out = |dx: i32, dy: i32| {
+            let (nx, ny) = (x as i32 + dx, y as i32 + dy);
+            nx < 0 || ny < 0 || !sel.contains(nx as u32, ny as u32)
+        };
+        if out(-1, 0) {
+            painter.line_segment([r.left_top(), r.left_bottom()], line);
+        }
+        if out(1, 0) {
+            painter.line_segment([r.right_top(), r.right_bottom()], line);
+        }
+        if out(0, -1) {
+            painter.line_segment([r.left_top(), r.right_top()], line);
+        }
+        if out(0, 1) {
+            painter.line_segment([r.left_bottom(), r.right_bottom()], line);
+        }
+    }
+}
+
+/// Shows the selection on the 3D player (where the camera sees it).
+pub fn paint_selection_3d(
+    painter: &egui::Painter,
+    rect: Rect,
+    model: Model,
+    cam: &Camera,
+    vis: &Visibility,
+    sel: &Selection,
+) {
+    let faces = view3d::visible_faces(model, cam, vis);
+    for xy in sel.texels() {
+        if let Some(q) = texel_quad(model, cam, rect, &faces, xy) {
+            painter.add(Shape::convex_polygon(q.to_vec(), SELECTED, Stroke::NONE));
+        }
+    }
+}
+
+/// The lasso being drawn.
+pub fn paint_lasso(painter: &egui::Painter, points: &[Pos2]) {
+    if points.len() > 1 {
+        let mut closed = points.to_vec();
+        closed.push(points[0]);
+        painter.add(Shape::line(closed, Stroke::new(1.5, Color32::WHITE)));
+    }
 }
 
 /// Draws the 2D texture view: a checkerboard behind see-through texels,
@@ -291,6 +362,19 @@ mod theme {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lasso_2d_works_in_texels() {
+        // 4 screen points per texel.
+        let tex = Rect::from_min_size(pos2(100.0, 50.0), vec2(256.0, 256.0));
+        let at = |x: f32, y: f32| pos2(100.0 + x * 4.0, 50.0 + y * 4.0);
+        let sel = lasso_2d(
+            Model::Classic,
+            tex,
+            &[at(8.0, 8.0), at(10.0, 8.0), at(10.0, 10.0), at(8.0, 10.0)],
+        );
+        assert_eq!(sel.texels(), vec![(8, 8), (9, 8), (8, 9), (9, 9)]);
+    }
 
     #[test]
     fn floor_grid_lies_under_the_feet() {

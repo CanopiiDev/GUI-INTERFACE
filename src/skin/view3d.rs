@@ -8,7 +8,8 @@
 use eframe::egui::{self, Color32, Mesh, Pos2, Rect, TextureId, pos2, vec2};
 use image::RgbaImage;
 
-use super::layout::{Cuboid, Face, Model, SKIN, cuboids, face_normal};
+use super::layout::{Cuboid, Face, Model, SKIN, cuboids, face_normal, surface_point, texel_at};
+use super::select::{Selection, inside};
 
 /// Where the camera looks from.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -285,6 +286,33 @@ fn sun_radius(rect: Rect) -> f32 {
     rect.width().min(rect.height()) * 0.42
 }
 
+/// The texels the camera sees whose middle lies inside the screen
+/// `polygon` (the lasso in the 3D view). Hidden texels (round the back,
+/// behind another part) aren't picked.
+pub fn visible_in_polygon(
+    model: Model,
+    skin: &RgbaImage,
+    rect: Rect,
+    cam: &Camera,
+    vis: &Visibility,
+    polygon: &[Pos2],
+) -> Selection {
+    let poly: Vec<(f32, f32)> = polygon.iter().map(|p| (p.x, p.y)).collect();
+    let mut sel = Selection::default();
+    for (x, y) in Selection::all(model).texels() {
+        let Some(t) = texel_at(model, x, y) else {
+            continue;
+        };
+        let at = project(cam, rect, surface_point(model, t));
+        // Inside the lasso, and the texel itself is what the camera sees
+        // there (not hidden round the back or behind another part).
+        if inside(&poly, (at.x, at.y)) && pick(model, skin, rect, cam, vis, at) == Some((x, y)) {
+            sel.insert(x, y);
+        }
+    }
+    sel
+}
+
 /// The sun direction for a handle dragged to `pos`: the sun sits on a
 /// sphere around the model, on the viewer's side.
 pub fn sun_from_screen(cam: &Camera, rect: Rect, pos: Pos2) -> [f32; 3] {
@@ -446,5 +474,52 @@ mod tests {
                 assert!((back[i] - sun[i]).abs() < 1e-3, "{sun:?} → {back:?}");
             }
         }
+    }
+
+    #[test]
+    fn lasso_in_3d_picks_only_what_the_camera_sees() {
+        let cam = front();
+        let r = view();
+        // Everything on screen.
+        let all = [
+            r.left_top(),
+            r.right_top(),
+            r.right_bottom(),
+            r.left_bottom(),
+        ];
+        let sel = visible_in_polygon(
+            Model::Classic,
+            &empty(),
+            r,
+            &cam,
+            &Visibility::default(),
+            &all,
+        );
+        // The head's front (8..16 × 8..16) is seen, its back (24..32) not.
+        assert!(sel.contains(9, 9) && sel.contains(15, 15));
+        assert!(!sel.contains(25, 9), "the back of the head is hidden");
+        // A small lasso around the head's middle picks just a few texels
+        // of its front.
+        let c = project(&cam, r, [0.0, 28.0, -4.0]);
+        let small = [
+            c + vec2(-6.0, -6.0),
+            c + vec2(6.0, -6.0),
+            c + vec2(6.0, 6.0),
+            c + vec2(-6.0, 6.0),
+        ];
+        let sel = visible_in_polygon(
+            Model::Classic,
+            &empty(),
+            r,
+            &cam,
+            &Visibility::default(),
+            &small,
+        );
+        let t = sel.texels();
+        assert!(!t.is_empty() && t.len() <= 16, "{t:?}");
+        assert!(
+            t.iter()
+                .all(|&(x, y)| (8..16).contains(&x) && (8..16).contains(&y))
+        );
     }
 }

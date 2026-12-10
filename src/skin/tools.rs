@@ -4,8 +4,9 @@
 
 use image::Rgba;
 
-use super::doc::{SkinDoc, apply_light};
+use super::doc::{SkinDoc, apply_light, hsl_to_rgb, rgb_to_hsl};
 use super::layout::{SKIN, Texel, cuboids, mirror, texel_at};
+use super::select::Selection;
 
 /// A tool in the editor's tool column.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -21,6 +22,61 @@ pub enum Tool {
     Darken,
     /// Paints the colour with small random light/dark variations.
     Noise,
+    /// Shifts the hue, saturation and lightness of what is painted.
+    HslShift,
+    /// Picks texels to work on (by colour, lasso or block).
+    Select,
+}
+
+/// How the HSL shift brush changes a colour.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HslShift {
+    /// Degrees around the colour wheel, −180..180.
+    pub hue: f32,
+    /// −1 (grey) .. 1 (fully saturated); 0 leaves it.
+    pub saturation: f32,
+    /// −1 (black) .. 1 (white); 0 leaves it.
+    pub lightness: f32,
+}
+
+impl Default for HslShift {
+    fn default() -> Self {
+        HslShift {
+            hue: 0.0,
+            saturation: 0.0,
+            lightness: 0.0,
+        }
+    }
+}
+
+/// `rgb` shifted by `shift`.
+pub fn shift_hsl(rgb: [u8; 3], shift: &HslShift) -> [u8; 3] {
+    // Toward 1 for a positive amount, toward 0 for a negative one, in
+    // proportion: +50 % goes half way to the most there is.
+    let toward = |v: f32, k: f32| {
+        let k = k.clamp(-1.0, 1.0);
+        if k >= 0.0 {
+            v + (1.0 - v) * k
+        } else {
+            v * (1.0 + k)
+        }
+    };
+    let (h, s, l) = rgb_to_hsl(rgb);
+    hsl_to_rgb(
+        (h + shift.hue).rem_euclid(360.0),
+        toward(s, shift.saturation),
+        toward(l, shift.lightness),
+    )
+}
+
+/// Where a stroke may paint, and which texels it already changed.
+#[derive(Debug, Default)]
+pub struct Limit<'a> {
+    /// Only these texels (the selection), if any.
+    pub only: Option<&'a Selection>,
+    /// The texels this stroke has shifted, so the HSL shift brush changes
+    /// each texel once per stroke.
+    pub done: Option<&'a mut Selection>,
 }
 
 /// Brush settings shared by the tools.
@@ -35,6 +91,8 @@ pub struct Brush {
     pub color: [u8; 4],
     /// How much one Lighten / Darken dab changes the lightness.
     pub step: i8,
+    /// What the HSL shift brush does.
+    pub hsl: HslShift,
 }
 
 impl Default for Brush {
@@ -45,12 +103,27 @@ impl Default for Brush {
             noise: 0.35,
             color: [255, 138, 101, 255],
             step: 16,
+            hsl: HslShift::default(),
         }
     }
 }
 
 /// One dab of `tool` at texel (`x`, `y`); `seed` varies the Noise tool.
+#[cfg(test)]
 pub fn stamp(doc: &mut SkinDoc, tool: Tool, brush: &Brush, x: u32, y: u32, seed: u64) {
+    stamp_in(doc, tool, brush, x, y, seed, &mut Limit::default());
+}
+
+/// [`stamp`] within `limit`.
+pub fn stamp_in(
+    doc: &mut SkinDoc,
+    tool: Tool,
+    brush: &Brush,
+    x: u32,
+    y: u32,
+    seed: u64,
+    limit: &mut Limit,
+) {
     let Some(t) = texel_at(doc.model, x, y) else {
         return;
     };
@@ -73,6 +146,17 @@ pub fn stamp(doc: &mut SkinDoc, tool: Tool, brush: &Brush, x: u32, y: u32, seed:
     texels.sort_unstable();
     texels.dedup();
     for (px, py) in texels {
+        if limit.only.is_some_and(|sel| !sel.contains(px, py)) {
+            continue;
+        }
+        if tool == Tool::HslShift
+            && let Some(done) = limit.done.as_deref_mut()
+        {
+            if done.contains(px, py) {
+                continue;
+            }
+            done.insert(px, py);
+        }
         dab(doc, tool, brush, px, py, seed);
     }
 }
@@ -95,7 +179,14 @@ fn dab(doc: &mut SkinDoc, tool: Tool, brush: &Brush, x: u32, y: u32, seed: u64) 
         }
         Tool::Lighten => doc.hand[i] = doc.hand[i].saturating_add(brush.step),
         Tool::Darken => doc.hand[i] = doc.hand[i].saturating_sub(brush.step).max(-127),
-        Tool::Fill | Tool::Eyedropper => {}
+        Tool::HslShift => {
+            let [r, g, b, a] = layer.get_pixel(x, y).0;
+            if a > 0 {
+                let [r, g, b] = shift_hsl([r, g, b], &brush.hsl);
+                layer.put_pixel(x, y, Rgba([r, g, b, a]));
+            }
+        }
+        Tool::Fill | Tool::Eyedropper | Tool::Select => {}
     }
 }
 
@@ -127,7 +218,20 @@ fn hash(seed: u64, x: u32, y: u32) -> u64 {
 
 /// Fills the area of equal colour around (`x`, `y`) on the active layer
 /// with `color`. The area stays on one face.
+#[cfg(test)]
 pub fn fill(doc: &mut SkinDoc, x: u32, y: u32, color: [u8; 4], mirrored: bool) {
+    fill_in(doc, x, y, color, mirrored, None);
+}
+
+/// [`fill`], staying inside `only` (the selection) when there is one.
+pub fn fill_in(
+    doc: &mut SkinDoc,
+    x: u32,
+    y: u32,
+    color: [u8; 4],
+    mirrored: bool,
+    only: Option<&Selection>,
+) {
     for (sx, sy) in with_mirror(doc, x, y, mirrored) {
         let Some(t) = texel_at(doc.model, sx, sy) else {
             continue;
@@ -142,7 +246,10 @@ pub fn fill(doc: &mut SkinDoc, x: u32, y: u32, color: [u8; 4], mirrored: bool) {
         // Flood fill, four neighbours at a time, inside the face.
         let mut todo = vec![(sx, sy)];
         while let Some((px, py)) = todo.pop() {
-            if !face.contains(px, py) || layer.get_pixel(px, py).0 != target {
+            if !face.contains(px, py)
+                || layer.get_pixel(px, py).0 != target
+                || only.is_some_and(|sel| !sel.contains(px, py))
+            {
                 continue;
             }
             layer.put_pixel(px, py, Rgba(color));
@@ -169,6 +276,52 @@ pub fn pick_color(doc: &SkinDoc, x: u32, y: u32) -> Option<[u8; 4]> {
 
 /// Changes every `from` pixel of `layer` to `to`, keeping its alpha, and
 /// moves a height setting made for `from` along with it.
+/// [`recolor`] within `only`: with a selection, only the selected texels
+/// of that colour change, and the height overrides stay with the colour.
+pub fn recolor_in(
+    doc: &mut SkinDoc,
+    layer: usize,
+    from: [u8; 3],
+    to: [u8; 3],
+    only: Option<&Selection>,
+) {
+    let Some(sel) = only else {
+        recolor(doc, layer, from, to);
+        return;
+    };
+    let Some(l) = doc.layers.get_mut(layer) else {
+        return;
+    };
+    for (x, y) in sel.texels() {
+        let p = l.pixels.get_pixel_mut(x, y);
+        if p[3] > 0 && [p[0], p[1], p[2]] == from {
+            *p = Rgba([to[0], to[1], to[2], p[3]]);
+        }
+    }
+}
+
+/// Clears the selected texels on the active layer (Delete).
+pub fn erase_selection(doc: &mut SkinDoc, sel: &Selection) {
+    let active = doc.active.min(doc.layers.len() - 1);
+    for (x, y) in sel.texels() {
+        doc.layers[active]
+            .pixels
+            .put_pixel(x, y, Rgba([0, 0, 0, 0]));
+    }
+}
+
+/// Shifts every selected texel on the active layer by `shift`.
+pub fn shift_selection(doc: &mut SkinDoc, sel: &Selection, shift: &HslShift) {
+    let active = doc.active.min(doc.layers.len() - 1);
+    for (x, y) in sel.texels() {
+        let p = doc.layers[active].pixels.get_pixel_mut(x, y);
+        if p[3] > 0 {
+            let [r, g, b] = shift_hsl([p[0], p[1], p[2]], shift);
+            *p = Rgba([r, g, b, p[3]]);
+        }
+    }
+}
+
 pub fn recolor(doc: &mut SkinDoc, layer: usize, from: [u8; 3], to: [u8; 3]) {
     let Some(l) = doc.layers.get_mut(layer) else {
         return;
@@ -207,6 +360,141 @@ mod tests {
             }
         }
         out
+    }
+
+    fn only(texels: &[(u32, u32)]) -> Selection {
+        let mut s = Selection::default();
+        for &(x, y) in texels {
+            s.insert(x, y);
+        }
+        s
+    }
+
+    #[test]
+    fn stamp_paints_only_the_selection() {
+        let mut d = doc();
+        let sel = only(&[(9, 9)]);
+        let mut limit = Limit {
+            only: Some(&sel),
+            done: None,
+        };
+        stamp_in(&mut d, Tool::Pencil, &brush(3), 9, 9, 0, &mut limit);
+        assert_eq!(painted(&d), vec![(9, 9)]);
+    }
+
+    #[test]
+    fn fill_stays_inside_the_selection() {
+        let mut d = doc();
+        let sel = only(&[(9, 9), (10, 9), (12, 9)]);
+        fill_in(&mut d, 9, 9, [1, 2, 3, 255], false, Some(&sel));
+        // (12, 9) is selected but not connected through the selection.
+        assert_eq!(painted(&d), vec![(9, 9), (10, 9)]);
+    }
+
+    #[test]
+    fn recolor_in_a_selection_leaves_the_rest_and_the_heights() {
+        let mut d = doc();
+        let red = [200, 0, 0];
+        for x in [9, 10] {
+            d.layers[0].pixels.put_pixel(x, 9, Rgba([200, 0, 0, 255]));
+        }
+        d.heights.push(HeightOverride {
+            layer: 0,
+            color: red,
+            height: 1,
+        });
+        recolor_in(&mut d, 0, red, [0, 0, 200], Some(&only(&[(9, 9)])));
+        assert_eq!(at(&d, 0, 9, 9), [0, 0, 200, 255]);
+        assert_eq!(at(&d, 0, 10, 9), [200, 0, 0, 255]);
+        assert_eq!(d.heights[0].color, red);
+    }
+
+    #[test]
+    fn erase_selection_clears_the_active_layer_there() {
+        let mut d = doc();
+        for x in [9, 10] {
+            d.layers[0].pixels.put_pixel(x, 9, Rgba([5, 5, 5, 255]));
+        }
+        erase_selection(&mut d, &only(&[(9, 9)]));
+        assert_eq!(painted(&d), vec![(10, 9)]);
+    }
+
+    #[test]
+    fn hsl_shift_moves_hue_saturation_and_lightness() {
+        let red = [255, 0, 0];
+        let turn = |h, s, l| {
+            shift_hsl(
+                red,
+                &HslShift {
+                    hue: h,
+                    saturation: s,
+                    lightness: l,
+                },
+            )
+        };
+        assert_eq!(turn(120.0, 0.0, 0.0), [0, 255, 0]);
+        assert_eq!(turn(-120.0, 0.0, 0.0), [0, 0, 255]);
+        assert_eq!(turn(0.0, -1.0, 0.0), [128, 128, 128]);
+        assert_eq!(turn(0.0, 0.0, 1.0), [255, 255, 255]);
+        assert_eq!(turn(0.0, 0.0, -1.0), [0, 0, 0]);
+        assert_eq!(turn(0.0, 0.0, 0.0), red);
+        // Half way to grey.
+        let [r, g, b] = turn(0.0, -0.5, 0.0);
+        assert!(
+            r > 180 && r < 200 && g == b && g > 55 && g < 75,
+            "{r} {g} {b}"
+        );
+        // More saturation moves a muted colour toward the full one.
+        let muted = shift_hsl(
+            [150, 100, 100],
+            &HslShift {
+                saturation: 1.0,
+                ..HslShift::default()
+            },
+        );
+        assert_eq!(muted, [250, 0, 0]);
+    }
+
+    #[test]
+    fn hsl_brush_shifts_each_texel_once_per_stroke() {
+        let mut d = doc();
+        d.layers[0].pixels.put_pixel(9, 9, Rgba([255, 0, 0, 255]));
+        let b = Brush {
+            hsl: HslShift {
+                hue: 120.0,
+                ..HslShift::default()
+            },
+            ..brush(3)
+        };
+        let mut done = Selection::default();
+        for _ in 0..3 {
+            let mut limit = Limit {
+                only: None,
+                done: Some(&mut done),
+            };
+            stamp_in(&mut d, Tool::HslShift, &b, 9, 9, 0, &mut limit);
+        }
+        assert_eq!(
+            at(&d, 0, 9, 9),
+            [0, 255, 0, 255],
+            "shifted once, not three times"
+        );
+        assert_eq!(painted(&d), vec![(9, 9)], "empty texels stay empty");
+    }
+
+    #[test]
+    fn shift_selection_changes_only_selected_texels() {
+        let mut d = doc();
+        for x in [9, 10] {
+            d.layers[0].pixels.put_pixel(x, 9, Rgba([255, 0, 0, 200]));
+        }
+        let shift = HslShift {
+            hue: 120.0,
+            ..HslShift::default()
+        };
+        shift_selection(&mut d, &only(&[(9, 9)]), &shift);
+        assert_eq!(at(&d, 0, 9, 9), [0, 255, 0, 200], "alpha kept");
+        assert_eq!(at(&d, 0, 10, 9), [255, 0, 0, 200]);
     }
 
     #[test]
